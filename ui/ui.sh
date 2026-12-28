@@ -2,7 +2,7 @@
 # Merlin sidebar entry. All generated files are in RAM.
 set -eu
 umask 022
-export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH=/bin:/sbin:/usr/bin:/usr/sbin
 dir=/jffs/addons/tailscale-merlin
 web=/www/user
 menu=/www/require/modules/menuTree.js
