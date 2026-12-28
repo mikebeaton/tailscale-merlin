@@ -137,7 +137,8 @@ route() {
     status
 }
 
-# Logout expires the current node key. Keep the installation for registration.
+# Successful logout deletes the current profile, including its routes. Do not
+# withdraw routes before logout: if it fails we want to keep the old settings.
 logout() {
     run=/var/run/tailscale-merlin
     exec 7>"$run/setup.lock" 8>"$run/route.lock"
@@ -171,51 +172,79 @@ ready() {
     exit 1
 }
 
-# Run in the background, not in the installer or Merlin's event handler.
+# Never publish CLI output, which can contain sign-in links or private settings.
+registration_error() {
+    jq -n --arg request "$request" --arg error "$1" '{request:$request, error:$error}' > "$run/login.new"
+    mv "$run/login.new" "$link"
+    status
+    exit 1
+}
+
+interactive_login() {
+    curl -qfs --max-time 5 --unix-socket /var/run/tailscale/tailscaled.sock \
+        -X POST http://local-tailscaled.sock/localapi/v0/login-interactive >/dev/null
+}
+
+# Remote removal leaves the local profile (and possibly its node key) intact.
+# Unlike 'up', 'set' leaves unrelated settings alone. Request interactive login
+# explicitly, even when tailscaled still has the removed node's key.
 setup() {
-    service=/jffs/scripts/tailscale-merlin
+    request=$1
+    case $request in [cn][0-9]*) ;; *) exit 1;; esac
+    case ${request#?} in *[!0-9]*) exit 1;; esac
     link=$web/tailscale-register.asp
     run=/var/run/tailscale-merlin
     umask 077
-    exec 7>"$run/setup.lock"
+    exec 7>"$run/setup.lock" 8>"$run/route.lock"
     flock -n 7 || exit 0
+    flock -x 8
     rm -f "$link"
-    api 'status?peers=false' | jq -e '.BackendState=="NeedsLogin"' >/dev/null || { status; return; }
+    api 'status?peers=false' | jq -e '.BackendState=="NeedsLogin"' >/dev/null || registration_error state
+    count=$(api prefs | jq -er 'select(has("AdvertiseRoutes")) | .AdvertiseRoutes // [] | length') || registration_error prefs
+    # Recheck under the route lock. A stale page must not clear routes silently.
+    if [ "$count" != 0 ] && [ "${request#c}" = "$request" ]; then registration_error confirm; fi
+    /jffs/scripts/tailscale-merlin cli set --accept-dns=false --auto-update=false \
+        --advertise-routes= --advertise-exit-node=false >/dev/null 2>&1 || registration_error prefs
+    api prefs | jq -e 'has("AdvertiseRoutes") and (.AdvertiseRoutes | length == 0)' >/dev/null || registration_error prefs
+    if [ "$(nvram get sw_mode)" = 3 ] && [ "$(nvram get wlc_psta)" = 1 ]; then
+        release_forwarding
+    fi
+    flock -u 8
+    interactive_login || registration_error login
+    status
     deadline=$(($(date +%s) + 600))
-    # Never log the sign-in URL. Serve it only on the authenticated Merlin page.
-    "$service" cli up --accept-dns=false --timeout=10m 7>&- >/dev/null 2>&1 &
-    up=$!
-    trap 'rm -f "$link" "$run/login.new"; kill "$up" 2>/dev/null || :' EXIT
+    wait_until=$(($(date +%s) + 25))
+    trap 'rm -f "$link" "$run/login.new"' EXIT
     trap 'exit 1' HUP INT TERM
-    while kill -0 "$up" 2>/dev/null; do
+    while [ "$(date +%s)" -lt "$deadline" ]; do
         reply=$(api 'status?peers=false')
         state=$(printf '%s' "$reply" | jq -r '.BackendState')
-        if [ "$state" = NeedsLogin ]; then
-            if printf '%s' "$reply" | jq -ce --argjson deadline "$deadline" '
-                .AuthURL // "" | select(test("^https://login[.]tailscale[.]com/a/[a-zA-Z0-9_-]+\\z")) |
-                {url: ., until: $deadline}' > "$run/login.new"; then
-                mv "$run/login.new" "$link"
-            fi
-        else
-            rm -f "$link"
-            status
+        case $state in
+            Running|NeedsMachineAuth|Starting) break;;
+            NeedsLogin)
+                if printf '%s' "$reply" | jq -ce --argjson deadline "$deadline" '
+                    .AuthURL // "" | select(test("^https://login[.]tailscale[.]com/a/[a-zA-Z0-9_-]+\\z")) |
+                    {url: ., until: $deadline}' > "$run/login.new"; then
+                    mv "$run/login.new" "$link"
+                else
+                    rm -f "$link"
+                fi;;
+            *) rm -f "$link";;
+        esac
+        if [ ! -s "$link" ] && [ "$(date +%s)" -ge "$wait_until" ]; then
+            trap - EXIT HUP INT TERM
+            registration_error timeout
         fi
         sleep 2
     done
-    result=0
-    wait "$up" || result=$?
-    trap - EXIT HUP INT TERM
     rm -f "$link" "$run/login.new"
-    if [ "$result" = 0 ]; then
-        "$service" cli set --auto-update=false || logger -t TailscaleUpdate 'Could not disable built-in updates after registration'
-    fi
+    trap - EXIT HUP INT TERM
     status
-    return "$result"
 }
 
 case ${1:-} in
     route) route "$2" "$3";;
-    setup) setup;;
+    setup) setup "$2";;
     logout) logout;;
     ready) ready;;
     boot) register; status;;

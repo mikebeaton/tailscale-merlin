@@ -18,11 +18,13 @@ Connect your router to Tailscale and, optionally, reach other devices on your ho
 
 ## Register the router
 
-Refresh Merlin and open **Advanced Settings → Tailscale**. You can bookmark `/user/Tailscale_Merlin.asp` on your router. Click **Register** and sign in to Tailscale in the new tab. If the tab doesn’t open, click **Open sign-in page**. Use a trusted connection to Merlin: the link authorises this router. If it expires, click **Register** again.
+Refresh Merlin and open **Advanced Settings → Tailscale**. You can bookmark `/user/Tailscale_Merlin.asp` on your router. Click **Register** and sign in to Tailscale in the new tab. If the tab doesn’t open or you close it, click **Continue registration**. Merlin keeps the link available for ten minutes, even if you refresh the page. After that, click **Register** again. Use a trusted connection to Merlin: the link authorises this router.
 
 The router now has its own Tailscale address. Registration doesn’t advertise any subnets.
 
-To sign out without uninstalling, click **Unregister** in the Connection row and confirm. This disconnects the router and expires its Tailscale key. Use a local connection to register again.
+To sign out without uninstalling, click **Unregister** in the Connection row and confirm. This expires the router’s key and removes its local Tailscale profile, including its advertised routes.
+
+If you remove the router in **Tailscale Admin** instead, the router can still have saved routes. **Register** asks before clearing them, including manually configured subnets and exit-node advertisements. This happens before sign-in so they aren’t shared with a different tailnet. After registering, advertise any routes you still want.
 
 ## Optional LAN access
 

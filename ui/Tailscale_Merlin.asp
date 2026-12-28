@@ -27,7 +27,6 @@
 #ts #ts-warnings {cursor:pointer; color:#ffdb8a; font-weight:bold; width:fit-content}
 #ts #ts-register, #ts #ts-unregister {margin-left:12px; min-width:100px}
 #ts #ts-details {margin:6px 0 0; line-height:1.4; white-space:pre-line; overflow-wrap:anywhere}
-#ts #ts-login {color:white; text-decoration:underline; margin-left:12px}
 #ts #ts-join-note:not(:empty) {display:block; margin-top:5px}
 #ts #ts-apply {margin-left:12px; min-width:80px}
 #ts #ts-route-note:not(:empty) {margin-top:5px; line-height:1.4}
@@ -44,52 +43,105 @@ function showTailscale() {
     show_menu();
     refreshStatus();
 }
-async function requestService(action) {
-    const response = await fetch('/applyapp.cgi', {method:'POST',
+async function requestService(action, signal) {
+    const response = await fetch('/applyapp.cgi', {method:'POST', signal,
         body: new URLSearchParams({action_mode:'apply', rc_service:action})});
     if ((await response.json()).run_service !== action) throw Error('Event rejected');
 }
+let savedRoutes = [];
+let pendingLogin = null;
+let expiryTimer;
+async function readLogin(signal) {
+    const response = await fetch('/user/tailscale-register.asp', {cache:'no-store', signal});
+    return response.json().catch(() => null);
+}
+function validLogin(login) {
+    return login && Number.isFinite(login.until) && login.until * 1000 > Date.now() &&
+        typeof login.url === 'string' && /^https:\/\/login\.tailscale\.com\/a\/[a-zA-Z0-9_-]+$/.test(login.url);
+}
+function setLogin(login) {
+    clearTimeout(expiryTimer);
+    pendingLogin = login;
+    document.getElementById('ts-register').value = login ? 'Continue registration' : 'Register';
+    const note = document.getElementById('ts-join-note');
+    note.textContent = '';
+    if (!login) return;
+    const deadline = login.until * 1000;
+    note.textContent = 'Complete sign-in by ' + new Date(deadline).toLocaleTimeString() + '.';
+    expiryTimer = setTimeout(() => {
+        setLogin(null);
+        note.textContent = 'Link expired. Click Register to try again.';
+    }, deadline - Date.now());
+}
 async function registerDevice() {
     const button = document.getElementById('ts-register');
+    if (button.disabled) return;
+    // A background tab's expiry timer may not have fired yet.
+    if (validLogin(pendingLogin)) {
+        window.open(pendingLogin.url, '_blank', 'noopener,noreferrer');
+        return;
+    }
+    setLogin(null);
+    const clear = savedRoutes.length > 0;
+    if (clear && !window.confirm('Clear all saved route advertisements before signing in?\n\n' +
+        savedRoutes.join(', ') + '\n\nThis includes manually configured routes and any exit-node advertisement. You’ll need to advertise them again, even if you cancel sign-in.')) return;
+    const request = (clear ? 'c' : 'n') + Math.floor(Math.random() * 100000000);
+    const errors = {
+        state: 'Could not confirm that registration is needed. Refresh Merlin and try again.',
+        confirm: 'Saved routes have changed. Refresh Merlin and review them before registering.',
+        prefs: 'Could not prepare Tailscale settings. Check the advertised routes and try again.',
+        login: 'Tailscale could not start sign-in. Check the router’s Tailscale service and try again.',
+        timeout: 'Tailscale did not return a sign-in link. Check the internet connection and try again.'
+    };
     const note = document.getElementById('ts-join-note');
-    const link = document.getElementById('ts-login');
     // Open a tab on the click, before waiting for Merlin, to avoid popup blocking.
     const tab = window.open('about:blank', '_blank');
     if (tab) {
         tab.opener = null;
-        tab.document.title = 'Tailscale';
-        tab.document.body.textContent = 'Requesting a sign-in link from Tailscale…';
+        tab.document.title = 'Tailscale registration - Asuswrt-Merlin';
+        tab.document.documentElement.lang = 'en';
+        tab.document.body.replaceChildren(document.getElementById('ts-wait').content.cloneNode(true));
+        const model = document.getElementById('modelName_top');
+        if (model) tab.document.getElementById('router-model').textContent = model.textContent;
+        tab.document.getElementById('close-tab').onclick = () => tab.close();
     }
     button.disabled = true;
     note.textContent = 'Requesting a sign-in link…';
+    let message = errors.timeout;
+    // Bound the entire exchange, including stalled HTTP requests.
+    const signal = AbortSignal.timeout(35000);
     try {
-        await requestService('start_tailscaleregister');
-        for (let i = 0; i < 30; ++i) {
+        await requestService('start_tailscalereg_' + request, signal);
+        while (!signal.aborted) {
             await new Promise(resolve => setTimeout(resolve, 1000));
-            const response = await fetch('/user/tailscale-register.asp', {cache:'no-store'});
-            const login = await response.json().catch(() => null);
-            if (!login || !(login.until * 1000 > Date.now()) ||
-                !/^https:\/\/login\.tailscale\.com\/a\/[a-zA-Z0-9_-]+$/.test(login.url)) continue;
-            link.href = login.url;
-            link.hidden = false;
-            note.textContent = 'Complete sign-in within ten minutes.';
+            const login = await readLogin(signal);
+            if (login && login.request === request && Object.hasOwn(errors, login.error)) {
+                message = errors[login.error];
+                break;
+            }
+            if (!validLogin(login)) continue;
+            setLogin(login);
             if (tab && !tab.closed) tab.location.replace(login.url);
-            setTimeout(() => {
-                if (link.href === login.url) {
-                    link.removeAttribute('href');
-                    link.hidden = true;
-                    note.textContent = 'Link expired. Click Register to try again.';
-                }
-            }, login.until * 1000 - Date.now());
             return;
         }
-    } catch (error) { /* The user can retry without reinstalling. */ }
-    finally { button.disabled = false; }
-    if (tab && !tab.closed) tab.close();
-    note.textContent = 'Could not get a sign-in link. Check your connection and try again.';
+    } catch (error) {
+        if (!signal.aborted) message = 'Could not contact Merlin. Refresh the page and try again.';
+    } finally { button.disabled = false; }
+    note.textContent = message;
+    if (tab && !tab.closed) {
+        // The user may have navigated away while Merlin was responding.
+        try {
+            const result = tab.document.getElementById('sign-in-status');
+            if (!result) return;
+            result.textContent = message;
+            result.className = 'failed';
+            tab.document.getElementById('close-tab').hidden = false;
+            tab.document.title = 'Sign-in failed - Asuswrt-Merlin';
+        } catch (error) { /* The tab now belongs to another site. */ }
+    }
 }
 async function unregisterDevice() {
-    if (!window.confirm('Unregister this router from Tailscale?\n\nThis disconnects the router and ends remote access through it. Use a local connection to register again. Tailscale will stay installed.')) return;
+    if (!window.confirm('Unregister this router from Tailscale?\n\nThis will end remote access through Tailscale and remove all advertised routes from the local Tailscale profile. Tailscale will stay installed.')) return;
     const button = document.getElementById('ts-unregister');
     const note = document.getElementById('ts-join-note');
     button.disabled = true;
@@ -123,7 +175,7 @@ function configureLAN(data) {
     button.hidden = true;
     note.className = '';
     note.textContent = !valid && data.state === 'Running' ? 'Could not identify a single LAN subnet.' : '';
-    if (valid && enabled && data.lanAllowed !== true) {
+    if (data.state === 'Running' && valid && enabled && data.lanAllowed !== true) {
         if (data.lanAllowed === false) {
             note.className = 'warning';
             note.textContent = 'LAN advertised but not yet allowed. Check route approval for this device in Tailscale Admin. Changes may take a few minutes to arrive.';
@@ -156,11 +208,12 @@ function configureLAN(data) {
 function refreshStatus() {
     const get = id => document.getElementById('ts-' + id);
     get('forwarding').textContent = '';
-    fetch('/user/tailscale-merlin.asp', {cache: 'no-store'})
-        .then(response => response.json()).then(data => {
+    return fetch('/user/tailscale-merlin.asp', {cache: 'no-store'})
+        .then(response => response.json()).then(async data => {
             const time = new Date(data.time * 1000);
             get('time').textContent = 'Last checked: ' + time.toLocaleTimeString();
             if (Date.now() - time > 180000) throw Error('Stale status');
+            savedRoutes = data.routes;
             configureLAN(data);
             const running = data.state === 'Running';
             const online = running && data.online;
@@ -181,24 +234,66 @@ function refreshStatus() {
             if (data.forwardingDisabled && data.forwardingDisabled.length) {
                 get('forwarding').textContent = ' · ' + data.forwardingDisabled.join(' and ') + ' forwarding disabled';
             }
-            get('register').hidden = data.state !== 'NeedsLogin';
-            if (get('register').hidden) {
-                get('login').removeAttribute('href');
-                get('login').hidden = true;
-                get('join-note').textContent = '';
+            const register = get('register');
+            if (data.state !== 'NeedsLogin') {
+                register.hidden = true;
+                setLogin(null);
+            } else if (register.hidden) {
+                // Restore an existing link on page load, before offering a fresh registration.
+                if (!savedRoutes.length) {
+                    const login = await readLogin(AbortSignal.timeout(3000)).catch(() => null);
+                    if (validLogin(login)) setLogin(login);
+                }
+                register.hidden = false;
+            } else if (pendingLogin && (savedRoutes.length || !validLogin(pendingLogin))) {
+                setLogin(null);
             }
             if (['NeedsLogin', 'NeedsMachineAuth', 'Starting', 'NoState'].includes(data.state)) setTimeout(refreshStatus, 3000);
         }).catch(() => {
             get('register').hidden = get('unregister').hidden = get('health').hidden = true;
             get('advertise').disabled = true;
             get('apply').hidden = true;
-            get('login').hidden = true;
+            setLogin(null);
             get('status').textContent = 'Status unavailable';
         });
 }
 </script>
 </head>
 <body class="bg" onload="showTailscale()">
+<template id="ts-wait">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <link rel="icon" href="/images/favicon.png">
+    <link rel="stylesheet" href="/form_style.css">
+    <style>
+        body {margin:0; background:#21333e; color:white; font:14px Arial,sans-serif}
+        main {max-width:460px; margin:clamp(24px,18vh,160px) auto 0; padding:0 16px}
+        header {display:flex; align-items:center; min-height:42px; border-radius:5px 5px 0 0;
+            background:#18262e url(/images/New_ui/title_bg.png) -10px -9px no-repeat}
+        header img {margin:-9px -95px -3px -10px}
+        header span {font-size:18px; font-weight:bold; text-shadow:1px 1px black; overflow-wrap:anywhere}
+        section {padding:20px; background:#4d595d; border-radius:0 0 5px 5px}
+        h1.formfonttitle {margin:0 0 12px; font-size:17px}
+        .splitLine {width:100%}
+        p {display:flex; align-items:center; gap:12px; line-height:1.5; margin:18px 0 2px}
+        p::before {content:''; flex:none; width:15px; height:15px; border:2px solid #71838a;
+            border-top-color:#fff; border-radius:50%; animation:spin 1s linear infinite}
+        @keyframes spin {to {transform:rotate(360deg)}}
+        @media (prefers-reduced-motion:reduce) {p::before {animation:none}}
+        p.failed {color:#ffdb8a; align-items:baseline}
+        p.failed::before {content:'!'; animation:none; text-align:center; line-height:15px; font-weight:bold; border-color:currentColor}
+        button {margin-top:18px}
+        button:focus-visible {outline:2px solid white}
+    </style>
+    <main>
+        <header><img src="/images/New_ui/asustitle.png" width="218" height="54" alt="ASUS"><span id="router-model"></span></header>
+        <section>
+            <h1 class="formfonttitle">Tailscale registration</h1>
+            <div class="splitLine"></div>
+            <p id="sign-in-status" role="status">Requesting a sign-in link from Tailscale…</p>
+            <button id="close-tab" class="button_gen" hidden>Close tab</button>
+        </section>
+    </main>
+</template>
 <div id="TopBanner"></div><div id="Loading" class="popup_bg"></div>
 <form name="form">
 <input type="hidden" name="current_page"><input type="hidden" name="next_page">
@@ -215,7 +310,6 @@ function refreshStatus() {
             <span id="ts-status" role="status">Checking…</span>
             <input type="button" class="button_gen" id="ts-register" value="Register" onclick="registerDevice()" hidden>
             <input type="button" class="button_gen" id="ts-unregister" value="Unregister" onclick="unregisterDevice()" hidden>
-            <a id="ts-login" target="_blank" rel="noopener noreferrer" hidden>Open sign-in page</a>
             <span id="ts-join-note" role="status"></span>
         </td></tr>
         <tr id="ts-health" hidden><th>Health warnings</th><td>

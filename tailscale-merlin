@@ -191,8 +191,8 @@ update() {
 case ${0##*/} in
     service-event-end)
         case ${1:-}:${2:-} in
-            start:tailscaleregister)
-                nohup /jffs/addons/tailscale-merlin/ui.sh setup </dev/null >/dev/null 2>&1 &
+            start:tailscalereg_[cn]*)
+                nohup /jffs/addons/tailscale-merlin/ui.sh setup "${2#tailscalereg_}" </dev/null >/dev/null 2>&1 &
                 ;;
             start:tailscalelogout)
                 nohup /jffs/addons/tailscale-merlin/ui.sh logout </dev/null >/dev/null 2>&1 &

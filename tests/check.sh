@@ -4,6 +4,7 @@ set -eu
 for file in bundle.sh install.sh tailscale-merlin ui/ui.sh; do sh -n "$file"; done
 ./bundle.sh | cmp - install.sh
 sed -n '/^<script>$/,/^<\/script>$/p' ui/Tailscale_Merlin.asp | sed '1d;$d' | node --check
+node tests/register.js
 
 # A truncated download must not start installing, even between complete commands.
 # Check the syntax only: never run the real installer on the build host.
@@ -26,14 +27,13 @@ if [ "$2" = logout ]; then
     [ ! -e "$T/refuse" ] || exit 1
     echo NeedsLogin > "$T/state"
     echo '{"AdvertiseRoutes":null}' > "$T/prefs"
-elif [ "$2" = up ]; then
-    i=0
-    while [ ! -e "$T/web/tailscale-register.asp" ]; do
-        i=$((i+1)); [ "$i" -le 60 ] || exit 1
-        sleep 0.1
-    done
-    cp "$T/web/tailscale-register.asp" "$T/link"
-    echo Running > "$T/state"
+elif [ "$2" = set ] && [ "$3" = --accept-dns=false ]; then
+    if [ -e "$T/refuse" ]; then echo 'secret https://login.tailscale.com/a/private' >&2; exit 1; fi
+    if [ ! -e "$T/keep" ]; then
+        jq '.AdvertiseRoutes=null' "$T/prefs" > "$T/new" && mv "$T/new" "$T/prefs"
+    fi
+else
+    [ "$2" = set ] || exit 1
 fi
 MOCK
 chmod +x "$t/bin/service"
@@ -48,6 +48,17 @@ logger() { :; }
 echo 0 > "$T/ipv4"
 ip() { cat "$T/net"; }
 flock() { :; }
+# Signing in is asynchronous. Complete it only after a validated link appears.
+interactive_login() {
+    echo login >> "$T/calls"
+    jq -e '.AdvertiseRoutes == null' "$T/prefs" >/dev/null || exit 1
+    [ ! -e "$T/no-login" ]
+}
+sleep() {
+    [ -s "$web/tailscale-register.asp" ] || exit 1
+    cp "$web/tailscale-register.asp" "$T/link"
+    echo Running > "$T/state"
+}
 api() {
     case $1 in
         prefs) cat "$T/prefs";;
@@ -61,14 +72,14 @@ echo NeedsLogin > "$T/state"
 ready
 [ ! -e "$T/calls" ] && [ ! -e "$web/tailscale-register.asp" ] || exit 1
 jq -e '.state == "NeedsLogin" and .warnings == []' "$web/tailscale-merlin.asp" >/dev/null
-setup
+(setup n1)
 jq -e '.url == "https://login.tailscale.com/a/test-only" and .until > now' "$T/link" >/dev/null
 [ ! -e "$web/tailscale-register.asp" ]
 jq -e '.state == "Running" and .routes == [] and .subnet == ""' "$web/tailscale-merlin.asp" >/dev/null
 if grep -Eq 'test-only|private' "$web/tailscale-merlin.asp"; then exit 1; fi
-grep -Fxq 'cli up --accept-dns=false --timeout=10m' "$T/calls"
-grep -Fxq 'cli set --auto-update=false' "$T/calls"
-setup
+grep -Fxq 'cli set --accept-dns=false --auto-update=false --advertise-routes= --advertise-exit-node=false' "$T/calls"
+grep -Fxq 'login' "$T/calls"
+if (setup c2); then exit 1; fi
 [ "$(wc -l < "$T/calls")" -eq 2 ]
 echo '192.168.4.0/23 src 192.168.4.22' > "$T/net"
 route start tailscalelan_192_168_4_0_23
@@ -99,22 +110,56 @@ jq -e '.warnings == ["First warning","<%test%> [sign-in link]"]' "$web/tailscale
 if grep -Eq 'test-only|<%' "$web/tailscale-merlin.asp"; then exit 1; fi
 rm "$T/health"
 # Failure leaves forwarding alone. Successful logout releases only our own change.
+echo '{"AdvertiseRoutes":["192.168.4.0/23"]}' > "$T/prefs"
 touch "$T/refuse" "$T/forward-lan" "$T/run/forwarding"
 echo 1 > "$T/ipv4"
 if (logout); then exit 1; fi
 [ "$(cat "$T/ipv4")" = 1 ]
 [ -e "$T/forward-lan" ]
+jq -e '.routes == ["192.168.4.0/23"]' "$web/tailscale-merlin.asp" >/dev/null
 rm "$T/refuse"
 (logout)
 grep -Fxq 'cli logout' "$T/calls"
 [ "$(cat "$T/ipv4")" = 0 ]
 [ ! -e "$T/forward-lan" ]
-jq -e '.state == "NeedsLogin"' "$web/tailscale-merlin.asp" >/dev/null
+jq -e '.state == "NeedsLogin" and .routes == []' "$web/tailscale-merlin.asp" >/dev/null
 if (logout); then exit 1; fi
-setup
+(setup n1)
 jq -e '.state == "Running"' "$web/tailscale-merlin.asp" >/dev/null
+# Remote deletion leaves a key, a previous LAN (now different), manual routes
+# and exit-node advertisements. A stale page cannot clear them without consent.
+echo NeedsLogin > "$T/state"
+echo '{"BackendState":"NeedsLogin","HaveNodeKey":true}' > "$T/health"
+echo '{"AdvertiseRoutes":["192.168.1.0/24","10.0.0.0/8","::/0","0.0.0.0/0"],"LoggedOut":false,"Hostname":"keep"}' > "$T/prefs"
+touch "$T/forward-lan" "$T/run/forwarding"
+echo 1 > "$T/ipv4"
+: > "$T/calls"
+if (setup n3); then exit 1; fi
+jq -e '.error == "confirm" and .request == "n3"' "$web/tailscale-register.asp" >/dev/null
+[ ! -s "$T/calls" ]
+touch "$T/refuse"
+if (setup c4); then exit 1; fi
+jq -e '. == {request:"c4",error:"prefs"}' "$web/tailscale-register.asp" >/dev/null
+rm "$T/refuse"
+touch "$T/keep"
+if (setup c5); then exit 1; fi
+[ -e "$T/forward-lan" ] && [ "$(cat "$T/ipv4")" = 1 ] || exit 1
+if grep -Fxq login "$T/calls"; then exit 1; fi
+rm "$T/keep" "$T/health"
+(setup c6)
+jq -e '.state == "Running" and .routes == []' "$web/tailscale-merlin.asp" >/dev/null
+jq -e '.Hostname == "keep"' "$T/prefs" >/dev/null
+[ ! -e "$T/forward-lan" ] && [ "$(cat "$T/ipv4")" = 0 ] || exit 1
+[ "$(grep -cx login "$T/calls")" = 1 ]
+# Existing forwarding is not ours to disable. A failed login is safe to retry.
 echo 1 > "$T/ipv4"
 (logout)
+touch "$T/no-login"
+if (setup n7); then exit 1; fi
+jq -e '. == {request:"n7",error:"login"}' "$web/tailscale-register.asp" >/dev/null
+rm "$T/no-login"
+(setup n8)
+[ ! -e "$web/tailscale-register.asp" ]
 [ "$(cat "$T/ipv4")" = 1 ]
 MOCK
 sh "$t/test"
