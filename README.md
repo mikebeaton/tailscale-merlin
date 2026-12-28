@@ -4,12 +4,11 @@ Connect your router to Tailscale and, optionally, reach other devices on your ho
 
 ## Install
 
-1. Under **Administration → System**, enable LAN SSH and **JFFS custom scripts and configs**. Connect an ext4 USB volume labelled `TAILSCALE` with at least 256 MiB free. Keep it connected. Don’t share the volume root or `.tailscale` for writing: the programs run as root. Merlin can share ordinary top-level folders automatically over SMB.
-2. Download `install.sh` from [Releases](https://github.com/mikebeaton/tailscale-merlin/releases) to `/tmp` on the router. For the latest stable release, run these commands over SSH:
+1. In Merlin, go to **Administration → System**. Enable **SSH** (LAN only) and **JFFS custom scripts and configs**. SSH public-key authentication is recommended but not required. Connect an ext4 USB volume labelled `TAILSCALE` with at least 256 MiB free and leave it connected. Don’t share the volume root or `.tailscale` for writing: the programs run as root. Merlin can share ordinary top-level folders automatically over SMB.
+2. SSH into the router and run the [latest stable installer](https://github.com/mikebeaton/tailscale-merlin/releases/latest):
 
    ```sh
-   curl -fL https://github.com/mikebeaton/tailscale-merlin/releases/latest/download/install.sh -o /tmp/install.sh &&
-   sh /tmp/install.sh
+   curl -fsSL https://github.com/mikebeaton/tailscale-merlin/releases/latest/download/install.sh | sh
    ```
 
 3. Leave SSH open. Refresh Merlin, go to **Advanced Settings → Tailscale** and click **Register this device**. Sign in to Tailscale within ten minutes. If the installer times out, rerun it. Use a trusted connection to Merlin: the registration link authorises this router.

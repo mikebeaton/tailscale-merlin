@@ -5,6 +5,10 @@ for file in bundle.sh install.sh tailscale-merlin ui/ui.sh; do sh -n "$file"; do
 ./bundle.sh | cmp - install.sh
 sed -n '/^<script>$/,/^<\/script>$/p' ui/Tailscale.asp | sed '1d;$d' | node --check
 
+# A truncated download must not start installing, even between complete commands.
+# Check the syntax only: never run the real installer on the build host.
+if sed '$d' install.sh | sh -n 2>/dev/null; then exit 1; fi
+
 # Extract the embedded files, stopping before any installation commands.
 t=$(mktemp -d)
 trap 'rm -rf "$t"' EXIT

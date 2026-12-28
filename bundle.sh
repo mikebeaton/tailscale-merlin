@@ -6,6 +6,8 @@ cd "$(dirname "$0")"
 cat <<'HEADER'
 #!/bin/sh
 # Tailscale on Asuswrt-Merlin. Run on the router: sh install.sh
+# With curl | sh, parse the entire block before changing the router.
+{
 set -eu
 [ "$#" = 0 ] || { echo 'Usage: sh install.sh' >&2; exit 1; }
 umask 077
@@ -71,4 +73,5 @@ cd /
 "$service" boot
 "$addon/ui.sh" setup
 echo 'Open Advanced Settings > Tailscale in Merlin.'
+} </dev/null
 INSTALL
