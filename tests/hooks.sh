@@ -15,7 +15,7 @@ cat > "$root/bin/mock" <<'MOCK'
 case ${0##*/} in
     uname) echo aarch64;;
     nvram) case $2 in jffs2_scripts) echo 1;; rc_support) echo am_addons;; *) echo 0;; esac;;
-    blkid) echo 'dev: UUID="abcd"';;
+    blkid) echo "dev: UUID=\"${USB_ID:-abcd}\"";;
     pidof) exit 1;;
     mount) cp "$3" "$4";;
     curl) echo '{"BackendState":"Running","AdvertiseRoutes":[]}';;
@@ -77,6 +77,19 @@ done
 [ ! -s "$root/started" ]
 "$scripts/post-mount" "$root/tmp/mnt/USB"
 grep -Fxq started "$root/started"
+# A different volume at the same mount point or either modified executable
+# must block startup before the daemon is invoked.
+: > "$root/started"
+if USB_ID=dead "$service" start 2> "$root/err"; then exit 1; fi
+grep -q 'Selected ext4 USB volume' "$root/err"
+for binary in "$base/a/tailscale" "$base/a/tailscaled"; do
+    cp "$binary" "$root/original"
+    echo corrupt > "$binary"
+    if "$service" start 2> "$root/err"; then exit 1; fi
+    grep -q 'USB binary checksum mismatch' "$root/err"
+    mv "$root/original" "$binary"
+done
+[ ! -s "$root/started" ]
 # Simulate a second add-on installing later. Preserve its exact arguments,
 # even if our command fails, and its content after uninstall.
 printf '%s\n' 'printf "%s\n" "$@" > "$ROOT/other" # unrelated' >> "$scripts/unmount"

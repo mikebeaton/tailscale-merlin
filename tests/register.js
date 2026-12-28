@@ -123,7 +123,48 @@ async function reload(login, routes = []) {
     assert.equal(opened.length, 0);
     return {ctx, fields, calls, opened, expire, data};
 }
+async function testControls() {
+    const {ctx, fields, data} = await reload(null);
+    Object.assign(data, {state:'Running', online:true, warnings:['First', 'Second']});
+    await ctx.refreshStatus();
+    assert(!fields['ts-health'].hidden);
+    assert.equal(fields['ts-details'].textContent, data.warnings.join('\n'));
+    const box = fields['ts-advertise'], apply = fields['ts-apply'], note = fields['ts-route-note'];
+    for (const [advertised, allowed] of [[true,false], [true,null], [true,true], [false,false]]) {
+        ctx.configureLAN({...data, routes:advertised ? [data.subnet] : [], lanAllowed:allowed});
+        assert.equal(box.checked, advertised);
+        assert.equal(note.className === 'warning', advertised && allowed === false);
+        assert.equal(Boolean(note.textContent), advertised && allowed !== true);
+        assert(apply.hidden);
+        box.checked = !advertised;
+        box.onchange();
+        assert(!apply.hidden);
+        box.checked = advertised;
+        box.onchange();
+        assert(apply.hidden);
+    }
+    const actions = [], fetch = ctx.fetch;
+    ctx.URLSearchParams = URLSearchParams;
+    ctx.setTimeout = (fn, ms) => { if (ms === 1000) fn(); };
+    ctx.fetch = async (path, options) => {
+        if (path !== '/applyapp.cgi') return fetch(path, options);
+        const action = options.body.get('rc_service');
+        actions.push(action);
+        Object.assign(data, {state:'NeedsLogin', online:false, warnings:[]});
+        return {json:async () => ({run_service:action})};
+    };
+    ctx.window.confirm = () => false;
+    await ctx.unregisterDevice();
+    assert.deepEqual(actions, []);
+    assert(!fields['ts-unregister'].hidden && !box.disabled);
+    ctx.window.confirm = () => true;
+    await ctx.unregisterDevice();
+    assert.deepEqual(actions, ['start_tailscalelogout']);
+    assert(fields['ts-health'].hidden && box.disabled);
+    assert(fields['ts-unregister'].hidden && !fields['ts-register'].hidden);
+}
 (async () => {
+    await testControls();
     const until = Date.now()/1000 + 45;
     const restored = await reload({url,until});
     assert.equal(restored.fields['ts-register'].value, 'Continue registration');

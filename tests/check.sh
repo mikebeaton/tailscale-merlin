@@ -262,38 +262,7 @@ if find_usb; then exit 1; fi
 MOCK
 sh "$t/usb"
 
-# Existing warnings must not block upgrades or make a working rollback fail.
-sed -n '/^online_warnings()/,/^# Only the initial/p' tailscale-merlin > "$t/check-health"
-cat > "$t/bin/tailscale" <<'MOCK'
-#!/bin/sh
-cat "$T/report"
-MOCK
-chmod +x "$t/bin/tailscale"
-cat >> "$t/check-health" <<'MOCK'
-running() { pid=1; }
-readlink() { echo "$T/bin/tailscaled"; }
-sleep() { :; }
-report() { printf '{"BackendState":"Running","Self":{"Online":true},"Health":%s}\n' "$1" > "$T/report"; }
-report '["old", "other"]'
-before=$(online_warnings "$T/bin")
-wait_healthy "$T/bin" "$before"
-report '["old"]'
-wait_healthy "$T/bin" "$before"
-report null
-wait_healthy "$T/bin" "$before"
-report '["old", "new"]'
-if wait_healthy "$T/bin" "$before"; then exit 1; fi
-echo '{"BackendState":"Running","Self":{"Online":false}}' > "$T/report"
-if online_warnings "$T/bin"; then exit 1; fi
-if wait_healthy "$T/bin" "$before"; then exit 1; fi
-echo '{"BackendState":"NeedsLogin","Self":{"Online":true}}' > "$T/report"
-if online_warnings "$T/bin"; then exit 1; fi
-> "$T/report"
-if online_warnings "$T/bin"; then exit 1; fi
-report '[]'
-if online_warnings "$T/wrong-slot"; then exit 1; fi
-MOCK
-sh "$t/check-health"
+sh tests/update.sh
 
 # Exercise the sidebar in a temporary web root, without mounting anything.
 sed -n '/^page=/,/^# Only publish/p' ui/ui.sh | sed 's|/tmp/|$T/|g; s|/proc/mounts|$T/menu-mounts|g' > "$t/menu-test"
