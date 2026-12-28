@@ -23,9 +23,8 @@
 #ts .links {margin:14px 5px 0; padding-left:20px; list-style:disc; line-height:2.2}
 #ts .links a {display:inline-block; min-width:150px; font:inherit; font-weight:bolder; color:#fff; text-decoration:underline}
 #ts [hidden] {display:none !important}
-#ts .action {border:0; padding:0; background:none; font:inherit; font-weight:bold; color:inherit; cursor:pointer; text-decoration:underline}
-#ts #ts-warnings {margin-left:12px; color:#ffdb8a; text-decoration-style:dotted}
-#ts #ts-register, #ts #ts-unregister {float:right; min-width:100px}
+#ts #ts-warnings {cursor:pointer; color:#ffdb8a; font-weight:bold; width:fit-content}
+#ts #ts-register, #ts #ts-unregister {margin-left:12px; min-width:100px}
 #ts #ts-details {margin:6px 0 0; line-height:1.4; white-space:pre-line; overflow-wrap:anywhere}
 #ts #ts-login {color:white; text-decoration:underline; margin-left:12px}
 #ts #ts-join-note:not(:empty) {display:block; margin-top:5px}
@@ -91,7 +90,8 @@ async function unregisterDevice() {
     const button = document.getElementById('ts-unregister');
     const note = document.getElementById('ts-join-note');
     button.disabled = true;
-    document.getElementById('ts-advertise').disabled = document.getElementById('ts-apply').disabled = true;
+    document.getElementById('ts-advertise').disabled = true;
+    document.getElementById('ts-apply').hidden = true;
     note.textContent = 'Unregistering…';
     try {
         await requestService('start_tailscalelogout');
@@ -117,7 +117,7 @@ function configureLAN(data) {
     document.getElementById('ts-subnet').textContent = valid ? subnet : '';
     box.disabled = !valid || data.state !== 'Running';
     box.checked = enabled;
-    button.disabled = true;
+    button.hidden = true;
     note.className = '';
     note.textContent = !valid && data.state === 'Running' ? 'Could not identify a single LAN subnet.' : '';
     if (valid && enabled && data.lanAllowed !== true) {
@@ -132,10 +132,11 @@ function configureLAN(data) {
             if (!box.disabled && box.checked === enabled) refreshStatus();
         }, 15000);
     }
-    box.onchange = () => { button.disabled = box.checked === enabled; };
+    box.onchange = () => { button.hidden = box.checked === enabled; };
     button.onclick = async () => {
         const action = (box.checked ? 'start' : 'stop') + '_tailscalelan_' + subnet.replace(/[./]/g, '_');
-        box.disabled = button.disabled = true;
+        box.disabled = true;
+        button.hidden = true;
         note.className = '';
         note.textContent = 'Applying…';
         try {
@@ -167,10 +168,9 @@ function refreshStatus() {
             status.className = online ? 'online' : 'warning';
             const warnings = Array.isArray(data.warnings) ? data.warnings : [];
             const count = get('warnings');
-            count.hidden = warnings.length === 0;
-            count.textContent = 'Health warnings: ' + warnings.length;
+            get('health').hidden = warnings.length === 0;
+            count.textContent = warnings.length + ' active';
             count.title = get('details').textContent = warnings.join('\n');
-            if (count.hidden) get('details').hidden = true;
             get('unregister').hidden = !running && data.state !== 'Stopped';
             get('version').textContent = data.version || '—';
             get('ip').textContent = data.ip || '—';
@@ -186,7 +186,9 @@ function refreshStatus() {
             }
             if (['NeedsLogin', 'NeedsMachineAuth', 'Starting', 'NoState'].includes(data.state)) setTimeout(refreshStatus, 3000);
         }).catch(() => {
-            get('register').hidden = get('unregister').hidden = get('warnings').hidden = get('details').hidden = true;
+            get('register').hidden = get('unregister').hidden = get('health').hidden = true;
+            get('advertise').disabled = true;
+            get('apply').hidden = true;
             get('login').hidden = true;
             get('status').textContent = 'Status unavailable';
         });
@@ -207,20 +209,23 @@ function refreshStatus() {
     <div class="splitLine"></div>
     <table class="FormTable" width="100%" cellpadding="4" cellspacing="0">
         <tr><th>Connection</th><td>
-            <input type="button" class="button_gen" id="ts-unregister" value="Unregister" onclick="unregisterDevice()" hidden>
-            <input type="button" class="button_gen" id="ts-register" value="Register" onclick="registerDevice()" hidden>
             <span id="ts-status" role="status">Checking…</span>
+            <input type="button" class="button_gen" id="ts-register" value="Register" onclick="registerDevice()" hidden>
+            <input type="button" class="button_gen" id="ts-unregister" value="Unregister" onclick="unregisterDevice()" hidden>
             <a id="ts-login" target="_blank" rel="noopener noreferrer" hidden>Open sign-in page</a>
-            <button type="button" class="action" id="ts-warnings" aria-controls="ts-details" aria-expanded="false" hidden
-                onclick="const details = document.getElementById('ts-details'); details.hidden = !details.hidden; this.setAttribute('aria-expanded', !details.hidden)"></button>
-            <div id="ts-details" hidden></div>
             <span id="ts-join-note" role="status"></span>
+        </td></tr>
+        <tr id="ts-health" hidden><th>Health warnings</th><td>
+            <details>
+                <summary id="ts-warnings"></summary>
+                <div id="ts-details"></div>
+            </details>
         </td></tr>
         <tr><th>Tailscale IPv4 address</th><td id="ts-ip">—</td></tr>
         <tr><th>Advertised routes</th><td><span id="ts-routes">—</span><span id="ts-forwarding" class="warning"></span></td></tr>
-        <tr><th>Subnet routing</th><td>
+        <tr><th>LAN Subnet routing</th><td>
             <label><input type="checkbox" id="ts-advertise" disabled> Advertise LAN <span id="ts-subnet" style="color:inherit"></span></label>
-            <input type="button" id="ts-apply" class="button_gen" value="Apply" disabled>
+            <input type="button" id="ts-apply" class="button_gen" value="Apply" hidden>
             <div id="ts-route-note" role="status"></div>
         </td></tr>
         <tr><th>Version</th><td id="ts-version">—</td></tr>

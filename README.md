@@ -32,7 +32,7 @@ Untick the box and click **Apply** to withdraw that subnet. This preserves other
 
 ## Status
 
-The Merlin page shows the latest status snapshot, updated once a minute. Hover over **Health warnings** or click the count to read the messages. An amber warning beside the routes means forwarding is disabled for that protocol. Use **Tailscale Admin** to manage devices and approve routes. The installer doesn’t enable a separate Tailscale web server.
+The Merlin page shows the latest status snapshot, updated once a minute. The **Health warnings** row appears only when Tailscale reports a problem. Hover over the count or click it to read the messages. An amber warning beside the routes means forwarding is disabled for that protocol. Use **Tailscale Admin** to manage devices and approve routes. The installer doesn’t enable a separate Tailscale web server.
 
 ## Updates
 
