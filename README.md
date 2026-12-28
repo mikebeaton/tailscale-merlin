@@ -1,4 +1,4 @@
-# Tailscale on Asuswrt-Merlin
+# Stock Tailscale on Asuswrt-Merlin
 
 Connect your router to Tailscale and, optionally, reach other devices on your home LAN without installing Tailscale on each one. This uses the official ARM64 binaries in kernel mode, without Entware. Merlin handles startup; the installer adds an **Advanced Settings → Tailscale** page for registration and status. Tested on the RT-AX86U in Media Bridge mode.
 
