@@ -126,7 +126,7 @@ function configureLAN(data) {
     if (valid && enabled && data.lanAllowed !== true) {
         if (data.lanAllowed === false) {
             note.className = 'warning';
-            note.textContent = 'LAN advertised but not yet allowed. Check route approval in Tailscale Admin.';
+            note.textContent = 'LAN advertised but not yet allowed. Check route approval for this device in Tailscale Admin. Changes may take a few minutes to arrive.';
         } else {
             note.textContent = 'Approval status unknown.';
         }
