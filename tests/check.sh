@@ -1,7 +1,7 @@
 #!/bin/sh
 # Run in the repository root. Never touch a real service, router or account.
 set -eu
-for file in bundle.sh install.sh tailscale-merlin ui/ui.sh; do sh -n "$file"; done
+for file in bundle.sh install.sh tailscale-merlin hooks.sh uninstall.sh ui/ui.sh; do sh -n "$file"; done
 ./bundle.sh | cmp - install.sh
 sed -n '/^<script>$/,/^<\/script>$/p' ui/Tailscale_Merlin.asp | sed '1d;$d' | node --check
 node tests/register.js
@@ -16,7 +16,7 @@ trap 'rm -rf "$t"' EXIT
 mkdir -p "$t/payload/ui"
 sed -n '/^cat > tailscale-merlin /,/^# Check for conflicts/p' install.sh > "$t/extract"
 (cd "$t/payload" && sh "$t/extract")
-for file in tailscale-merlin ui/ui.sh ui/Tailscale_Merlin.asp; do cmp "$file" "$t/payload/$file"; done
+for file in tailscale-merlin hooks.sh uninstall.sh ui/ui.sh ui/Tailscale_Merlin.asp; do cmp "$file" "$t/payload/$file"; done
 
 # Exercise the actual setup and snapshot functions with synthetic LocalAPI replies.
 mkdir "$t/web" "$t/run" "$t/bin"
@@ -329,3 +329,5 @@ register
 grep -Fq 'url: "/user/Tailscale_Merlin.asp"' "$menu"
 MOCK
 sh "$t/menu-test"
+
+sh tests/hooks.sh "$t"

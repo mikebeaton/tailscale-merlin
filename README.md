@@ -16,6 +16,8 @@ Connect your router to Tailscale and, optionally, reach other devices on your ho
 
 4. Enter the number of the volume to use. The installer remembers your choice for future updates. Once installation finishes, you can close SSH.
 
+The installer adds one marked line to each shared Merlin hook, preserving other add-ons’ commands. Upgrading replaces the hook links from earlier versions with ordinary shell scripts. The installer stops if it finds a link to another program or a hook it can’t safely edit.
+
 ## Register the router
 
 Refresh Merlin and open **Advanced Settings → Tailscale**. You can bookmark `/user/Tailscale_Merlin.asp` on your router. Click **Register** and sign in to Tailscale in the new tab. If the tab doesn’t open or you close it, click **Continue registration**. Merlin keeps the link available for ten minutes, even if you refresh the page. After that, click **Register** again. Use a trusted connection to Merlin: the link authorises this router.
@@ -44,19 +46,15 @@ At 04:00 router time the service checks for stable Tailscale updates. It uses Ta
 
 ## Uninstall
 
-Connect over SSH from the LAN, not through Tailscale. Stop the service and remove its schedules and hook links:
+Leave the selected USB drive connected. SSH into the router from the LAN, **not through Tailscale**, and run:
 
 ```sh
-cd /jffs/scripts
-./tailscale-merlin stop
-cru d TailscaleUpdate
-cru d TailscaleStatus
-for hook in services-start post-mount unmount services-stop service-event-end; do
-    if [ "$(readlink "$hook")" = tailscale-merlin ]; then rm "$hook"; fi
-done
+/jffs/scripts/tailscale-merlin uninstall
 ```
 
-Remove the router from [Machines](https://login.tailscale.com/admin/machines). Delete `/jffs/scripts/tailscale-merlin`, `/jffs/addons/tailscale-merlin`, `/jffs/tailscale` (including the device keys) and the `.tailscale` directory on the selected USB volume. Reboot to clear the menu and restore Merlin’s normal forwarding settings.
+Type `uninstall` to confirm. This stops Tailscale, deletes its local keys, settings and USB binaries, and removes the integration’s scripts, scheduled jobs and hook entries. It leaves other add-ons in place.
+
+Remove the router from [Machines](https://login.tailscale.com/admin/machines) if it’s still listed. Reboot to clear the menu entry and restore Merlin’s normal forwarding settings.
 
 ## Test builds
 

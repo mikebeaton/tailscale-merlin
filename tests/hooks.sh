@@ -1,0 +1,118 @@
+#!/bin/sh
+# Exercise the bundled installer and uninstaller with a fake Merlin filesystem.
+set -eu
+root=$1/router
+scripts=$root/jffs/scripts
+service=$scripts/tailscale-merlin
+addon=$root/jffs/addons/tailscale-merlin
+state=$root/jffs/tailscale
+base=$root/tmp/mnt/USB/.tailscale
+web=$root/www/user
+menu=$root/www/require/modules/menuTree.js
+mkdir -p "$scripts" "$state" "$web" "${menu%/*}" "$base/a" "$root/bin" "$root/tmp" "$root/dev" "$root/proc"
+cat > "$root/bin/mock" <<'MOCK'
+#!/bin/sh
+case ${0##*/} in
+    uname) echo aarch64;;
+    nvram) case $2 in jffs2_scripts) echo 1;; rc_support) echo am_addons;; *) echo 0;; esac;;
+    blkid) echo 'dev: UUID="abcd"';;
+    pidof) exit 1;;
+    mount) cp "$3" "$4";;
+    curl) echo '{"BackendState":"Running","AdvertiseRoutes":[]}';;
+    cru) echo "$*" >> "$ROOT/jobs";;
+    flock|logger|ip) :;;
+    *) exit 1;;
+esac
+MOCK
+chmod +x "$root/bin/mock"
+export ROOT=$root
+for cmd in uname nvram blkid pidof mount curl cru flock logger ip; do ln -s mock "$root/bin/$cmd"; done
+# Relocate absolute paths, mock volume detection and stub start().
+# Never run a daemon, change a real mount, or issue network requests.
+sed -e "s@/tmp/@$root/tmp/@g" \
+    -e "s@/jffs/@$root/jffs/@g" -e "s@/var/run/@$root/var/run/@g" \
+    -e "s@/www/@$root/www/@g" -e "s@/proc/@$root/proc/@g" -e "s@/dev/tty@$root/dev/tty@g" \
+    -e "s@^export PATH=@export PATH=$root/bin:@" \
+    -e '/^volumes() /c\
+volumes() { echo "/dev/sda1 $ROOT/tmp/mnt/USB ext4 rw"; }' \
+    -e '/^start() {/a\
+    echo started >> "$ROOT/started"; return' install.sh > "$root/install"
+echo 'tmpfs /jffs ubifs rw,relatime' > "$root/proc/mounts"
+printf 'url: "Main_Analysis_Content.asp"\nreturn menuTree;\n' > "$menu"
+echo client > "$base/a/tailscale"
+echo server > "$base/a/tailscaled"
+(echo 'a abcd'; cd "$base"; openssl dgst -sha256 -r a/tailscale a/tailscaled) > "$state/current"
+echo private > "$state/tailscaled.state"
+install_test() { PATH="$root/bin:$PATH" sh "$root/install" > "$root/output"; }
+# Existing add-on, including an early exit, plus old installer symlinks.
+printf '#!/bin/sh\nexit 0\n' > "$scripts/post-mount"
+chmod 750 "$scripts/post-mount"
+cp "$scripts/post-mount" "$root/before"
+ln -s tailscale-merlin "$scripts/services-start"
+ln -s /unrelated "$scripts/unmount"
+if install_test 2> "$root/err"; then exit 1; fi
+grep -q 'Unrecognised hook link' "$root/err"
+[ -L "$scripts/services-start" ] && cmp "$scripts/post-mount" "$root/before" || exit 1
+rm "$scripts/unmount"
+install_test
+# An older release's links can cause third-party lines to land in the service.
+mv "$scripts/services-start" "$root/start"
+ln -s tailscale-merlin "$scripts/services-start"
+cp -p "$service" "$root/unmodified"
+echo 'echo unrelated' >> "$scripts/services-start"
+if install_test 2> "$root/err"; then exit 1; fi
+grep -q 'old hook links' "$root/err"
+grep -Fxq 'echo unrelated' "$service"
+mv "$root/unmodified" "$service"
+install_test
+cmp "$root/start" "$scripts/services-start"
+install_test
+for name in services-start services-stop unmount post-mount service-event-end; do
+    path=$scripts/$name
+    [ -x "$path" ] && [ ! -L "$path" ] && [ "$(grep -Fc " hook $name " "$path")" -eq 1 ] || exit 1
+done
+# The actual service should react only to our selected USB volume.
+: > "$root/started"
+"$scripts/post-mount" "$root/tmp/mnt/Other"
+[ ! -s "$root/started" ]
+"$scripts/post-mount" "$root/tmp/mnt/USB"
+grep -Fxq started "$root/started"
+# Simulate a second add-on installing later. Preserve its exact arguments,
+# even if our command fails, and its content after uninstall.
+printf '%s\n' 'printf "%s\n" "$@" > "$ROOT/other" # unrelated' >> "$scripts/unmount"
+cp "$scripts/unmount" "$root/after"
+mv "$service" "$root/real"
+printf '#!/bin/sh\nprintf "%%s\\n" "$@" > "$ROOT/args"\nexit 1\n' > "$service"
+chmod 700 "$service"
+"$scripts/unmount" '/tmp/mnt/Drive Name'
+printf 'hook\nunmount\n/tmp/mnt/Drive Name\n' | cmp - "$root/args"
+grep -Fxq '/tmp/mnt/Drive Name' "$root/other"
+"$scripts/post-mount" 'A B'
+printf 'hook\npost-mount\nA B\n' | cmp - "$root/args"
+mv "$root/real" "$service"
+# Cancel and checksum failure must not remove hooks, credentials or binaries.
+echo n > "$root/dev/tty"
+if "$service" uninstall > "$root/out"; then exit 1; fi
+grep -q Cancelled "$root/out"
+echo uninstall > "$root/dev/tty"
+echo corrupt > "$base/a/tailscale"
+if "$service" uninstall > "$root/out" 2> "$root/err"; then exit 1; fi
+grep -q 'USB binary checksum mismatch' "$root/err"
+cmp "$root/after" "$scripts/unmount"
+[ -f "$state/tailscaled.state" ]
+echo client > "$base/a/tailscale"
+mkdir "$base/b"
+echo alternate > "$base/b/tailscaled"
+touch "$base/unrelated" "$state/received" "$web/user1.asp"
+"$addon/uninstall.sh" > "$root/out"
+for f in "$service" "$addon" "$base/a" "$base/b" "$state/current" "$state/tailscaled.state" \
+         "$web/Tailscale_Merlin.asp" "$web/tailscale-merlin.asp" "$scripts/services-start" \
+         "$scripts/services-stop" "$scripts/service-event-end"; do
+    [ ! -e "$f" ] && [ ! -L "$f" ] || exit 1
+done
+for f in "$base/unrelated" "$state/received" "$web/user1.asp"; do [ -f "$f" ]; done
+cmp "$root/before" "$scripts/post-mount"
+[ "$(ls -ld "$scripts/post-mount" | cut -c1-10)" = '-rwxr-x---' ]
+sed '/tailscale-merlin/d' "$root/after" | cmp - "$scripts/unmount"
+grep -Fxq 'd TailscaleStatus' "$root/jobs"
+grep -Fxq 'd TailscaleUpdate' "$root/jobs"

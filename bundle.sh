@@ -17,7 +17,7 @@ trap 'rm -rf "$tmp"' EXIT
 cd "$tmp"
 mkdir ui
 HEADER
-for file in tailscale-merlin ui/ui.sh ui/Tailscale_Merlin.asp; do
+for file in tailscale-merlin hooks.sh uninstall.sh ui/ui.sh ui/Tailscale_Merlin.asp; do
     echo "cat > $file <<'END_MERLIN_FILE'"
     cat "$file"
     echo END_MERLIN_FILE
@@ -28,21 +28,31 @@ echo 'Checking Merlin, USB storage and startup scripts...'
 scripts=/jffs/scripts
 service=$scripts/tailscale-merlin
 addon=/jffs/addons/tailscale-merlin
-hooks='services-start post-mount unmount services-stop service-event-end'
+. ./hooks.sh
 fail() { echo "$*" >&2; exit 1; }
 [ "$(uname -m)" = aarch64 ] || fail 'ARM64 required'
 [ "$(nvram get jffs2_scripts)" = 1 ] || fail 'Enable JFFS custom scripts first'
 grep -Eq ' /jffs (jffs2|ubifs) rw,' /proc/mounts || fail 'JFFS not writable'
 nvram get rc_support | grep -qw am_addons || fail 'Merlin add-on pages not supported'
-for hook in $hooks; do
-    path=$scripts/$hook
-    if [ -e "$path" ] || [ -L "$path" ]; then
-        [ "$(readlink "$path")" = tailscale-merlin ] || fail "Existing hook: $path (not replaced)"
-    fi
-done
+exec 6>/tmp/tailscale-merlin-install.lock
+flock -n 6 || fail 'Another install or uninstall is running'
+prepare_hooks
 if [ -e "$service" ] || [ -L "$service" ]; then
     [ -f "$service" ] && [ ! -L "$service" ] &&
         grep -Fxq '# Asuswrt-Merlin, ARM64. Install as /jffs/scripts/tailscale-merlin.' "$service" || fail "Unrecognised $service"
+    # Another add-on may have appended commands through an old hook symlink.
+    # Only migrate unmodified v1.0.0, v1.0.1 and v1.1.0 services automatically.
+    for name in $hooks; do
+        [ -f "$tmp/$name.link" ] || continue
+        if cmp -s tailscale-merlin "$service"; then break; fi
+        digest=$(openssl dgst -sha256 -r "$service")
+        case ${digest%% *} in
+            39acc14b68d33cd28b1319dcea858ba6805d5a2a92ef0c8d9705f73eb85c09b9|\
+            c4d84350ab6444d4b1229e642135718322c1b56dee814537185d9d899c2a537d|\
+            2ce8467ae44929bc19555ebf54b2d2ff73a84c1d3d3d1c06b7f4d13aab7a4632) break;;
+            *) fail "Check $service for changes made through the old hook links before upgrading";;
+        esac
+    done
 fi
 if [ ! -f /jffs/tailscale/current ]; then
     if pidof tailscaled >/dev/null; then fail 'Another tailscaled is running'; fi
@@ -66,15 +76,15 @@ put() {
 echo 'Installing the service scripts and Merlin menu...'
 mkdir -p "$scripts"
 put tailscale-merlin "$service" 700
-for hook in $hooks; do
-    if [ ! -L "$scripts/$hook" ]; then ln -s tailscale-merlin "$scripts/$hook"; fi
-done
+apply_hooks install
 mkdir -p "$addon"
+put hooks.sh "$addon/hooks.sh" 600
+put uninstall.sh "$addon/uninstall.sh" 700
 put ui/Tailscale_Merlin.asp "$addon/Tailscale_Merlin.asp" 644
 put ui/ui.sh "$addon/ui.sh" 700
 cd /
 echo 'Starting Tailscale and checking its status...'
-"$service" boot
+"$service" boot 6>&-
 "$addon/ui.sh" ready
 if [ -f "$addon/Tailscale.asp" ] && grep -q 'id="ts-status"' "$addon/Tailscale.asp"; then
     rm "$addon/Tailscale.asp"

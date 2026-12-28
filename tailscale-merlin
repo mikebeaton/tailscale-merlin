@@ -188,7 +188,13 @@ update() {
 }
 
 # Merlin may mount USB before or after services-start.
-case ${0##*/} in
+# Also accept the old hook symlinks during an upgrade.
+hook=${0##*/}
+if [ "$hook" = tailscale-merlin ] && [ "${1:-}" = hook ]; then
+    hook=$2
+    shift 2
+fi
+case $hook in
     service-event-end)
         case ${1:-}:${2:-} in
             start:tailscalereg_[ckn]*)
@@ -210,15 +216,19 @@ case ${1:-} in
         cru a "$job" "0 4 * * * $self update"
         ui=/jffs/addons/tailscale-merlin/ui.sh
         if [ -x "$ui" ]; then
-            if [ "${0##*/}" = services-start ]; then
+            if [ "$hook" = services-start ]; then
                 ( "$ui" boot || log 'Could not load Tailscale menu' ) </dev/null >/dev/null 2>&1 &
             else
                 "$ui" boot
             fi
         fi
         ;;
+    uninstall)
+        . /jffs/addons/tailscale-merlin/uninstall.sh
+        confirm_uninstall
+        ;;
     start|stop|mount|unmount|install|cli|update|check) ;;
-    *) fail "Usage: $self install|start|stop|cli ...|update";;
+    *) fail "Usage: $self install|start|stop|cli ...|update|uninstall";;
 esac
 mkdir -p "$run"
 exec 9>"$run/lock"
@@ -261,6 +271,7 @@ fi
 actual=$(manifest "$slot")
 [ "$actual" = "$(cat "$state/current")" ] || fail 'USB binary checksum mismatch'
 case "$1" in
+    uninstall) uninstall;;
     check) echo "Using existing Tailscale installation on $usb. Keep this drive connected permanently.";;
     start) start "$active";;
     update) update;;
