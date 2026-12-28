@@ -107,15 +107,24 @@ start() {
     nohup "$1/tailscaled" --tun=tailscale0 --statedir="$state" 9>&- </dev/null >"$run/daemon.log" 2>&1 &
     echo "$!" > "$run/pid"
 }
-healthy() {
-    running && [ "$(readlink "/proc/$pid/exe")" = "$1/tailscaled" ] &&
-        "$1/tailscale" status --json | jq -e '.BackendState=="Running" and .Self.Online and (.Health | length==0)' >/dev/null
+# An online router can have persistent warnings unrelated to an update.
+# Compare both the candidate and any rollback with the pre-update state.
+online_warnings() {
+    running && [ "$(readlink "/proc/$pid/exe")" = "$1/tailscaled" ] || return 1
+    report=$("$1/tailscale" status --json --peers=false) || return 1
+    printf '%s\n' "$report" | jq -ces '
+        select(length == 1) | .[0] |
+        select(.BackendState == "Running" and .Self.Online == true) |
+        (.Health // []) | select(type == "array" and all(.[]; type == "string"))'
 }
 wait_healthy() {
     n=0
     while [ "$n" -lt 30 ]; do
         sleep 1
-        healthy "$1" 2>/dev/null && return 0
+        if after=$(online_warnings "$1" 2>/dev/null) &&
+            printf '%s\n' "$after" | jq -e --argjson before "$2" '(. - $before) == []' >/dev/null; then
+            return 0
+        fi
         n=$((n+1))
     done
     return 1
@@ -150,7 +159,7 @@ install() {
 }
 
 update() {
-    healthy "$active" || fail 'Update skipped: current daemon not healthy'
+    before=$(online_warnings "$active") || fail 'Update skipped: cannot confirm current daemon is online'
     space
     # The updater replaces files by rename. Hard links avoid daily USB writes.
     next=b; [ "$slot" = a ] || next=a
@@ -166,14 +175,14 @@ update() {
     sync
     stop
     start "$candidate"
-    if wait_healthy "$candidate"; then
+    if wait_healthy "$candidate" "$before"; then
         mv "$state/current.new" "$state/current"
         log "Updated to $("$candidate/tailscale" version | head -1)"
     else
         cp "$run/daemon.log" "$run/failed.log" || :
         stop
         start "$active"
-        wait_healthy "$active" || fail 'Rollback failed; check daemon.log'
+        wait_healthy "$active" "$before" || fail 'Rollback failed; check daemon.log'
         fail 'Update failed health check; previous version restored'
     fi
 }

@@ -36,7 +36,7 @@ The Merlin page shows the latest status snapshot, updated once a minute. The **H
 
 ## Updates
 
-At 04:00 router time the service checks for stable Tailscale updates. It uses Tailscale’s signed updater and restarts on the new binaries, reverting to the previous pair if the health check fails. Check **System Log** for `TailscaleUpdate`. To update the Merlin scripts and page, rerun the latest installer.
+At 04:00 router time the service checks for stable Tailscale updates. It uses Tailscale’s signed updater. Existing health warnings don’t block updates. If the new daemon doesn’t come online without new warnings within 30 seconds, the service restores the previous binaries. Check **System Log** for `TailscaleUpdate`. To update the Merlin scripts and page, rerun the latest installer.
 
 ## Uninstall
 
