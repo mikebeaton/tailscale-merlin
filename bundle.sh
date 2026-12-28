@@ -3,6 +3,19 @@
 set -eu
 cd "$(dirname "$0")"
 [ "$#" = 0 ] || { echo 'Usage: ./bundle.sh > install.sh' >&2; exit 1; }
+# Only release builds set RELEASE_TAG. Keep tag text safe for HTML and sed.
+version=${RELEASE_TAG:-}
+case $version in
+    '')
+        if [ -e .git ]; then
+            version=$(git rev-parse --short=8 HEAD)
+            changes=$(git status --porcelain --untracked-files=normal)
+            if [ -n "$changes" ]; then version=$version-dirty; fi
+        else
+            version=unversioned
+        fi;;
+    *[!a-zA-Z0-9._+-]*|[!v]*) echo 'Invalid release tag' >&2; exit 1;;
+esac
 cat <<'HEADER'
 #!/bin/sh
 # Tailscale on Asuswrt-Merlin. Run on the router: sh install.sh
@@ -19,7 +32,11 @@ mkdir ui
 HEADER
 for file in tailscale-merlin hooks.sh uninstall.sh ui/ui.sh ui/Tailscale_Merlin.asp; do
     echo "cat > $file <<'END_MERLIN_FILE'"
-    cat "$file"
+    if [ "$file" = ui/Tailscale_Merlin.asp ]; then
+        sed "s|<!--build-version-->| $version|" "$file"
+    else
+        cat "$file"
+    fi
     echo END_MERLIN_FILE
 done
 cat <<'INSTALL'

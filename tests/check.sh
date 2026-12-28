@@ -16,7 +16,18 @@ trap 'rm -rf "$t"' EXIT
 mkdir -p "$t/payload/ui"
 sed -n '/^cat > tailscale-merlin /,/^# Check for conflicts/p' install.sh > "$t/extract"
 (cd "$t/payload" && sh "$t/extract")
-for file in tailscale-merlin hooks.sh uninstall.sh ui/ui.sh ui/Tailscale_Merlin.asp; do cmp "$file" "$t/payload/$file"; done
+for file in tailscale-merlin hooks.sh uninstall.sh ui/ui.sh; do cmp "$file" "$t/payload/$file"; done
+page=ui/Tailscale_Merlin.asp
+version=${RELEASE_TAG:-}
+if [ -z "$version" ]; then
+    version=unversioned
+    if [ -e .git ]; then
+        version=$(git rev-parse --short=8 HEAD)
+        if [ -n "$(git status --porcelain)" ]; then version=$version-dirty; fi
+    fi
+fi
+grep -Fq "tailscale-merlin</a> $version</div>" "$t/payload/$page"
+sed "s|<!--build-version-->| $version|" "$page" | cmp - "$t/payload/$page"
 
 # Exercise the actual setup and snapshot functions with synthetic LocalAPI replies.
 mkdir "$t/web" "$t/run" "$t/bin"

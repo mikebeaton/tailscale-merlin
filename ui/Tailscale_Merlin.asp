@@ -401,7 +401,7 @@ function refreshStatus() {
     <ul class="formfontdesc links">
         <li><a href="https://login.tailscale.com/admin/machines" target="_blank" rel="noopener noreferrer">Tailscale Admin</a> Manage devices and approve routes.</li>
     </ul>
-    <div class="credit">Tailscale integration provided by <a href="https://github.com/mikebeaton/tailscale-merlin" target="_blank" rel="noopener noreferrer">tailscale-merlin</a></div>
+    <div class="credit">Tailscale integration provided by <a href="https://github.com/mikebeaton/tailscale-merlin" target="_blank" rel="noopener noreferrer">tailscale-merlin</a><!--build-version--></div>
 </div></td><td width="10"></td></tr></table>
 </form><div id="footer"></div>
 </body>
