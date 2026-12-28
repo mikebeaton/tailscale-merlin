@@ -18,11 +18,11 @@ case $version in
 esac
 cat <<'HEADER'
 #!/bin/sh
-# Tailscale on Asuswrt-Merlin. Run on the router: sh install.sh
-# With curl | sh, parse the entire block before changing the router.
+# Tailscale on Asuswrt-Merlin. Run on the router: /bin/sh install.sh
+# With curl | /bin/sh, parse the entire block before changing the router.
 {
 set -eu
-[ "$#" = 0 ] || { echo 'Usage: sh install.sh' >&2; exit 1; }
+[ "$#" = 0 ] || { echo 'Usage: /bin/sh install.sh' >&2; exit 1; }
 umask 077
 tmp=/tmp/tailscale-install.$$
 mkdir "$tmp"
@@ -73,9 +73,9 @@ if [ -e "$service" ] || [ -L "$service" ]; then
 fi
 if [ ! -f /jffs/tailscale/current ]; then
     if pidof tailscaled >/dev/null; then fail 'Another tailscaled is running'; fi
-    sh tailscale-merlin install
+    /bin/sh tailscale-merlin install
 else
-    sh tailscale-merlin check
+    /bin/sh tailscale-merlin check
 fi
 # The previous installer could start a separate LAN login server. Stop it
 # with its own service script before replacing it, if present.

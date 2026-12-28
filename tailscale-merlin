@@ -41,7 +41,7 @@ choose_usb() {
         echo "  $#. $name: $((kb / 1024)) MiB free"
     done < "$run/volumes"
     [ "$#" -gt 0 ] || fail 'No suitable USB volume. Connect a writable ext4 drive and retry.'
-    # stdin may be the installer itself (curl | sh).
+    # stdin may be the installer itself (curl | /bin/sh).
     printf 'Volume number (Enter to cancel): '
     IFS= read -r choice </dev/tty || fail 'Run in an interactive SSH session'
     i=0

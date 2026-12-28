@@ -14,7 +14,7 @@ prepare_hooks() {
             touch "$tmp/$name.link"
         elif [ -e "$path" ]; then
             [ -f "$path" ] && [ -x "$path" ] && head -n 1 "$path" | grep -Eq '^#!/bin/(a)?sh([[:blank:]]|$)' &&
-                sh -n "$path" || fail "Expected an executable shell script: $path"
+                /bin/sh -n "$path" || fail "Expected an executable shell script: $path"
             cp -p "$path" "$tmp/$name.old"
             # A one-line shebang without a newline cannot take another line.
             [ "$(wc -l < "$path")" -gt 0 ] || fail "Missing newline after #! in $path"
@@ -57,7 +57,7 @@ apply_hooks() {
             fi
             printf '#!/bin/sh\n# Created by tailscale-merlin\n%s\n' "$line" > "$new"
         fi
-        sh -n "$new" || fail "Invalid hook: $path"
+        /bin/sh -n "$new" || fail "Invalid hook: $path"
         # Replace atomically on JFFS, preserving existing permissions and owner.
         staged=$scripts/.tailscale-merlin-$$
         (set -C; : > "$staged")

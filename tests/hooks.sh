@@ -13,6 +13,8 @@ mkdir -p "$scripts" "$state" "$web" "${menu%/*}" "$base/a" "$root/bin" "$root/tm
 cat > "$root/bin/mock" <<'MOCK'
 #!/bin/sh
 case ${0##*/} in
+    # Merlin also ships /usr/sbin/sh (memaccess), which can return success.
+    sh) echo "$*" >> "$ROOT/wrong-shell";;
     uname) echo aarch64;;
     nvram) case $2 in jffs2_scripts) echo 1;; rc_support) echo am_addons;; *) echo 0;; esac;;
     blkid) echo "dev: UUID=\"${USB_ID:-abcd}\"";;
@@ -26,7 +28,7 @@ esac
 MOCK
 chmod +x "$root/bin/mock"
 export ROOT=$root
-for cmd in uname nvram blkid pidof mount curl cru flock logger ip; do ln -s mock "$root/bin/$cmd"; done
+for cmd in sh uname nvram blkid pidof mount curl cru flock logger ip; do ln -s mock "$root/bin/$cmd"; done
 # Relocate absolute paths, mock volume detection and stub start().
 # Never run a daemon, change a real mount, or issue network requests.
 sed -e "s@/tmp/@$root/tmp/@g" \
@@ -43,7 +45,7 @@ echo client > "$base/a/tailscale"
 echo server > "$base/a/tailscaled"
 (echo 'a abcd'; cd "$base"; openssl dgst -sha256 -r a/tailscale a/tailscaled) > "$state/current"
 echo private > "$state/tailscaled.state"
-install_test() { PATH="$root/bin:$PATH" sh "$root/install" > "$root/output"; }
+install_test() { PATH="$root/bin:$PATH" /bin/sh "$root/install" > "$root/output"; }
 # Existing add-on, including an early exit, plus old installer symlinks.
 printf '#!/bin/sh\nexit 0\n' > "$scripts/post-mount"
 chmod 750 "$scripts/post-mount"
@@ -129,3 +131,4 @@ cmp "$root/before" "$scripts/post-mount"
 sed '/tailscale-merlin/d' "$root/after" | cmp - "$scripts/unmount"
 grep -Fxq 'd TailscaleStatus' "$root/jobs"
 grep -Fxq 'd TailscaleUpdate' "$root/jobs"
+[ ! -e "$root/wrong-shell" ]

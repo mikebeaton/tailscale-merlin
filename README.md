@@ -16,7 +16,7 @@
 3. SSH into the router and run the [latest stable installer](https://github.com/mikebeaton/tailscale-merlin/releases/latest):
 
    ```sh
-   curl -fsSL https://github.com/mikebeaton/tailscale-merlin/releases/latest/download/install.sh | sh
+   curl -fsSL https://github.com/mikebeaton/tailscale-merlin/releases/latest/download/install.sh | /bin/sh
    ```
 
 4. Enter the number of the volume to use. The installer remembers your choice for future updates. Once installation finishes, you can close SSH.
@@ -73,7 +73,7 @@ Remove the router from [Machines](https://login.tailscale.com/admin/machines) if
 
 ## Test builds
 
-Download the `installer` artifact from a successful [Actions run](https://github.com/mikebeaton/tailscale-merlin/actions/workflows/installer.yml), unzip it and copy `install.sh` to `/tmp` on the router. Run `sh /tmp/install.sh` over SSH. To build locally, run `./bundle.sh > install.sh`.
+Download the `installer` artifact from a successful [Actions run](https://github.com/mikebeaton/tailscale-merlin/actions/workflows/installer.yml), unzip it and copy `install.sh` to `/tmp` on the router. Run `/bin/sh /tmp/install.sh` over SSH. To build locally, run `./bundle.sh > install.sh`.
 
 ## Releases
 
