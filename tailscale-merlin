@@ -1,6 +1,5 @@
 #!/bin/sh
 # Asuswrt-Merlin, ARM64. Install as /jffs/scripts/tailscale-merlin.
-LAN_WEB_UI=false  # LAN status/login server; use only on trusted networks.
 
 set -eu
 umask 077
@@ -20,76 +19,43 @@ space() { df -Pk "$usb" | awk 'NR==2 && $4>=262144 {ok=1} END {exit !ok}' || fai
 
 # Only signal the expected process, even if a stale PID has been reused.
 running() {
-    [ -s "$run/$1" ] || return 1
-    pid=$(cat "$run/$1")
+    [ -s "$run/pid" ] || return 1
+    pid=$(cat "$run/pid")
     case $(readlink "/proc/$pid/exe") in
-        "$base"/[ab]/tailscaled) [ "$1" = pid ];;
-        "$base"/[ab]/tailscale) [ "$1" = lan-web.pid ] &&
-            [ "$(tr '\000' '\n' < "/proc/$pid/cmdline" | sed -n '2p')" = web ];;
+        "$base"/[ab]/tailscaled) return 0;;
         *) return 1;;
     esac
 }
 stop() {
-    for file in lan-web.pid pid; do
-        if running "$file"; then
-            kill "$pid"
-            n=0
-            while running "$file"; do
-                n=$((n+1)); [ "$n" -lt 20 ] || fail "Failed to stop $file"
-                sleep 1
-            done
-        fi
-        rm -f "$run/$file"
-    done
-}
-
-# Wait outside the service lock: DHCP may still be negotiating at USB mount.
-start_web() {
-    exec 9>&- </dev/null >/dev/null 2>&1
-    trap '' HUP
-    tries=0
-    while [ "$tries" -lt 60 ]; do
-        [ "$(cat "$run/pid" 2>/dev/null)" = "$2" ] || return 0
-        iface=$(nvram get lan_ifname)
-        addr=$(ip -4 -o addr show dev "$iface" scope global 2>/dev/null |
-            awk '$3=="inet" {split($4,a,"/"); n++} END {if(n==1) print a[1]}')
-        if [ -n "$addr" ] && [ "$addr" != 0.0.0.0 ] && [ -S /var/run/tailscale/tailscaled.sock ]; then
-            # Stop, rollback or another startup hook may have run while waiting.
-            exec 9>"$run/lock"
-            flock -x 9
-            running pid && [ "$pid" = "$2" ] || return 0
-            if running lan-web.pid; then return 0; fi
-            nohup "$1/tailscale" web --listen="$addr:5252" 9>&- </dev/null >"$run/lan-web.log" 2>&1 &
-            echo "$!" > "$run/lan-web.pid"
+    if running; then
+        kill "$pid"
+        n=0
+        while running; do
+            n=$((n+1)); [ "$n" -lt 20 ] || fail 'Failed to stop tailscaled'
             sleep 1
-            running lan-web.pid || log "LAN web UI failed: see $run/lan-web.log"
-            return 0
-        fi
-        sleep 1
-        tries=$((tries+1))
-    done
-    log 'LAN web UI not started: no single LAN IPv4 address or daemon socket after 60s'
+        done
+    fi
+    rm -f "$run/pid" /www/user/tailscale-register.asp /www/user/tailscale-merlin.asp
 }
 start() {
-    if running pid; then return; fi
+    if running; then return; fi
     if pidof tailscaled >/dev/null; then fail 'Another tailscaled is running'; fi
     if [ ! -c /dev/net/tun ]; then
         grep -q " tun$" /proc/misc || modprobe tun
         mkdir -p /dev/net
         [ -c /dev/net/tun ] || mknod /dev/net/tun c 10 200
     fi
-    if [ "$(nvram get sw_mode)" = 3 ] && [ "$(nvram get wlc_psta)" = 1 ]; then
-        echo 1 > /proc/sys/net/ipv4/ip_forward
+    if [ -f "$state/forward-lan" ] && [ "$(nvram get sw_mode)" = 3 ] && [ "$(nvram get wlc_psta)" = 1 ]; then
+        if [ "$(cat /proc/sys/net/ipv4/ip_forward)" = 0 ]; then
+            echo 1 > /proc/sys/net/ipv4/ip_forward
+            touch "$run/forwarding"
+        fi
     fi
     nohup "$1/tailscaled" --tun=tailscale0 --statedir="$state" 9>&- </dev/null >"$run/daemon.log" 2>&1 &
-    daemon_pid=$!
-    echo "$daemon_pid" > "$run/pid"
-    if [ "$LAN_WEB_UI" = true ]; then
-        start_web "$1" "$daemon_pid" &
-    fi
+    echo "$!" > "$run/pid"
 }
 healthy() {
-    running pid && [ "$(readlink "/proc/$pid/exe")" = "$1/tailscaled" ] &&
+    running && [ "$(readlink "/proc/$pid/exe")" = "$1/tailscaled" ] &&
         "$1/tailscale" status --json | jq -e '.BackendState=="Running" and .Self.Online and (.Health | length==0)' >/dev/null
 }
 wait_healthy() {
@@ -156,13 +122,29 @@ update() {
 
 # Merlin may mount USB before or after services-start.
 case ${0##*/} in
+    service-event-end)
+        case ${1:-}:${2:-} in
+            start:tailscalelan_*|stop:tailscalelan_*) exec /jffs/addons/tailscale-merlin/ui.sh route "$1" "$2";;
+        esac
+        exit 0;;
     services-start) set -- boot;;
     post-mount) set -- mount "${1:-}";;
     unmount) set -- unmount "${1:-}";;
     services-stop) set -- stop;;
 esac
 case ${1:-} in
-    boot) cru a "$job" "0 4 * * * $self update"; mounted "$usb" '^ext4$' || exit 0; set -- start;;
+    boot)
+        cru a "$job" "0 4 * * * $self update"
+        ui=/jffs/addons/tailscale-merlin/ui.sh
+        if [ -x "$ui" ]; then
+            if [ "${0##*/}" = services-start ]; then
+                ( "$ui" boot || log 'Could not load Tailscale menu' ) </dev/null >/dev/null 2>&1 &
+            else
+                "$ui" boot
+            fi
+        fi
+        mounted "$usb" '^ext4$' || exit 0
+        set -- start;;
     mount|unmount) [ "${2:-}" = "$usb" ] || exit 0
         if [ "$1" = mount ]; then set -- start; else set -- stop; fi;;
     start|stop|install|cli|update) ;;
