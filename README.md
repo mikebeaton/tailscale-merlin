@@ -1,6 +1,13 @@
 # Stock Tailscale on Asuswrt-Merlin
 
-Connect your router to Tailscale and, optionally, reach other devices on your home LAN without installing Tailscale on each one. This uses the official ARM64 binaries in kernel mode, without Entware. Merlin handles startup; the installer adds an **Advanced Settings → Tailscale** page for registration and status. Tested on the RT-AX86U in Media Bridge mode.
+Connect your router to Tailscale and, optionally, reach other devices on your home LAN without installing Tailscale on each one.
+
+- **Stock Tailscale.** The installer downloads the official, unmodified ARM64 binaries directly from Tailscale. They run in kernel mode without Entware or additional packages.
+- **Merlin integration.** The installer adds **Advanced Settings → Tailscale**, where you can register the router, check its status and manage LAN access.
+- **Automatic updates and rollback.** The router checks daily for signed updates from Tailscale’s stable channel and restores the previous version if the new one fails its health check.
+- **Internal key storage.** The programs run from USB, but the device keys and configuration stay on the router.
+- **Startup integrity checks.** At installation and after each successful update, SHA-256 checksums of the verified Tailscale executables are saved to the router’s internal flash. These are checked before startup to detect corruption or tampering with the USB drive.
+- **Media Bridge support.** You can reach your LAN even when this router isn’t your internet gateway. Tested on the RT-AX86U in Media Bridge mode.
 
 ## Install
 
@@ -43,6 +50,16 @@ The Merlin page shows the latest status snapshot, updated once a minute. The **H
 ## Updates
 
 At 04:00 router time the service checks for stable Tailscale updates. It uses Tailscale’s signed updater. Existing health warnings don’t block updates. If the new daemon doesn’t come online without new warnings within 30 seconds, the service restores the previous binaries. Check **System Log** for `TailscaleUpdate`. To update the Merlin scripts and page, rerun the latest installer.
+
+### How the router verifies Tailscale
+
+**Downloads.** The installer includes [Tailscale’s published SHA-256 checksum](https://pkgs.tailscale.com/stable/tailscale_1.106.6_arm64.tgz.sha256) for the official 1.106.6 ARM64 archive. It checks the download against that value before extracting either program. Subsequent updates use Tailscale’s own signature verification system (`distsign`).
+
+**Startup.** The router calculates a separate SHA-256 checksum for each executable, `tailscale` and `tailscaled`. It saves both in `/jffs/tailscale/current` on internal flash, alongside the active installation slot and the USB volume’s unique identifier (UUID). After an update, the new checksums replace the previous ones only if the new version passes its health check.
+
+Before starting the installed version, the router recalculates both checksums from the USB drive. If either differs from the saved value, it refuses to start Tailscale.
+
+The programs run as root. If the checksums were on the removable drive, someone could replace both the programs and the checksums. Keeping the checksums on the router protects against changes to the drive alone, not against someone with administrator access to the router.
 
 ## Uninstall
 
