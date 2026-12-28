@@ -1,7 +1,5 @@
 # Stock Tailscale on Asuswrt-Merlin
 
-Connect your router to Tailscale and, optionally, reach other devices on your home LAN without installing Tailscale on each one.
-
 - **Stock Tailscale.** The installer downloads the official, unmodified ARM64 binaries directly from Tailscale. They run in kernel mode without Entware or additional packages.
 - **Merlin integration.** The installer adds **Advanced Settings → Tailscale**, where you can register the router, check its status and manage LAN access.
 - **Automatic updates and rollback.** The router checks daily for signed updates from Tailscale’s stable channel and restores the previous version if the new one fails its health check.
