@@ -22,10 +22,11 @@ volume_id() {
 mount_path() { printf '%s\n' "$1" | sed 's/\\040/ /g'; }
 free_kb() { df -Pk "$1" | awk 'NR==2 {print $4+0}'; }
 choose_usb() {
-    echo 'Keep this USB drive connected permanently. The official Tailscale binaries'
-    echo 'are too large for internal storage on routers such as the RT-AX86U.'
-    echo 'Choose a trusted ext4 volume with at least 256 MiB free. Nothing will be formatted.'
-    echo 'Do not share the volume root or .tailscale for writing: the programs run as root.'
+    echo 'Choose a trusted ext4 volume with at least 256 MiB free.'
+    echo 'You will need to keep this USB drive connected permanently: stock Tailscale'
+    echo 'is too large for internal storage on routers such as the RT-AX86U.'
+    echo '(After installation, do not share the volume root or .tailscale for writing: the'
+    echo 'programs run as root. Other SMB shares on the volume are okay.)'
     volumes > "$run/volumes"
     set --
     while read -r dev path fs opts; do
