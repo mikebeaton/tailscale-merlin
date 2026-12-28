@@ -17,7 +17,7 @@ trap 'rm -rf "$tmp"' EXIT
 cd "$tmp"
 mkdir ui
 HEADER
-for file in tailscale-merlin ui/ui.sh ui/Tailscale.asp; do
+for file in tailscale-merlin ui/ui.sh ui/Tailscale_Merlin.asp; do
     echo "cat > $file <<'END_MERLIN_FILE'"
     cat "$file"
     echo END_MERLIN_FILE
@@ -70,12 +70,15 @@ for hook in $hooks; do
     if [ ! -L "$scripts/$hook" ]; then ln -s tailscale-merlin "$scripts/$hook"; fi
 done
 mkdir -p "$addon"
-put ui/Tailscale.asp "$addon/Tailscale.asp" 644
+put ui/Tailscale_Merlin.asp "$addon/Tailscale_Merlin.asp" 644
 put ui/ui.sh "$addon/ui.sh" 700
 cd /
 echo 'Starting Tailscale and checking its status...'
 "$service" boot
 "$addon/ui.sh" ready
+if [ -f "$addon/Tailscale.asp" ] && grep -q 'id="ts-status"' "$addon/Tailscale.asp"; then
+    rm "$addon/Tailscale.asp"
+fi
 echo 'Installation complete. You can close this SSH session.'
 echo 'Refresh Merlin and open Advanced Settings > Tailscale to register this device or check its status.'
 } </dev/null

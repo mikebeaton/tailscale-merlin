@@ -18,7 +18,7 @@ Connect your router to Tailscale and, optionally, reach other devices on your ho
 
 ## Register the router
 
-Refresh Merlin and open **Advanced Settings → Tailscale**. Click **Register** and sign in to Tailscale in the new tab. If the tab doesn’t open, click **Open sign-in page**. Use a trusted connection to Merlin: the link authorises this router. If it expires, click **Register** again.
+Refresh Merlin and open **Advanced Settings → Tailscale**. You can bookmark `/user/Tailscale_Merlin.asp` on your router. Click **Register** and sign in to Tailscale in the new tab. If the tab doesn’t open, click **Open sign-in page**. Use a trusted connection to Merlin: the link authorises this router. If it expires, click **Register** again.
 
 The router now has its own Tailscale address. Registration doesn’t advertise any subnets.
 

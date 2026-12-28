@@ -6,25 +6,31 @@ export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 dir=/jffs/addons/tailscale-merlin
 web=/www/user
 menu=/www/require/modules/menuTree.js
+page=Tailscale_Merlin.asp
+url=/user/$page
 
 register() {
     nvram get rc_support | grep -qw am_addons || exit 1
-    . /usr/sbin/helper.sh
     exec 8>/tmp/addonwebui.lock
     flock -x 8
-    if grep -q 'index: "menu_Tailscale"' "$menu"; then
-        # Merlin matches by file contents, so a changed page would get a new slot.
-        am_webui_page=$(sed -n '/index: "menu_Tailscale"/{n;s/.*url: "\(user[0-9]*\.asp\)", tabName: "Tailscale".*/\1/p;}' "$menu")
-        [ -n "$am_webui_page" ] && grep -q 'id="ts-status"' "$web/$am_webui_page" || exit 1
-        cp "$dir/Tailscale.asp" "$web/$am_webui_page.new"
-        mv "$web/$am_webui_page.new" "$web/$am_webui_page"
+    if [ -e "$web/$page" ] || [ -L "$web/$page" ]; then
+        [ ! -L "$web/$page" ] && grep -q 'id="ts-status"' "$web/$page" || exit 1
+    fi
+    cp "$dir/$page" "$web/$page.new"
+    mv "$web/$page.new" "$web/$page"
+
+    old=
+    entry="url: \"$url\", tabName: \"Tailscale\""
+    if grep -Fq "$entry" "$menu"; then
+        : # Already registered. Only the page needed refreshing.
+    elif grep -q 'index: "menu_Tailscale"' "$menu"; then
+        # Upgrade the old numbered entry in place without touching other add-ons.
+        old=$(sed -n '/index: "menu_Tailscale"/{n;s/.*url: "\(user[0-9][0-9]*\.asp\)", tabName: "Tailscale".*/\1/p;}' "$menu")
+        [ -n "$old" ] && grep -q 'id="ts-status"' "$web/$old" || exit 1
+        sed '/index: "menu_Tailscale"/{n;s|url: "user[0-9][0-9]*\.asp"|url: "'"$url"'"|;}' "$menu" > /tmp/menuTree.js.new
     else
-        am_get_webui_page "$dir/Tailscale.asp"
-        [ "$am_webui_page" != none ] || exit 1
         grep -q '^return menuTree;' "$menu" || exit 1
         grep -q 'url: "Main_Analysis_Content.asp"' "$menu" || exit 1
-        cp "$dir/Tailscale.asp" "$web/$am_webui_page"
-        echo Tailscale > "$web/${am_webui_page%.asp}.title"
         # Insert after Network Tools, preserving other add-ons and the stock CSS.
         {
             sed '/^return menuTree;/,$d' "$menu"
@@ -34,7 +40,7 @@ var tools = menuTree.list.findIndex(function (item) {
 });
 if (tools !== -1) {
     menuTree.list.splice(tools + 1, 0, {menuName: "Tailscale", index: "menu_Tailscale",
-        tab: [{url: "$am_webui_page", tabName: "Tailscale"}]});
+        tab: [{url: "$url", tabName: "Tailscale"}]});
     var dots = document.createElement("style");
     dots.textContent = ".menu_Tailscale:before{content:'';display:block;position:relative;top:15px;left:15px;width:6px;height:6px;border-radius:50%;background:#fff;box-shadow:-9px 0 #fff,9px 0 #fff,0 9px #fff,-9px -9px #ffffff66,0 -9px #ffffff66,9px -9px #ffffff66,-9px 9px #ffffff66,9px 9px #ffffff66}";
     document.head.appendChild(dots);
@@ -42,13 +48,21 @@ if (tools !== -1) {
 JS
             sed -n '/^return menuTree;/,$p' "$menu"
         } > /tmp/menuTree.js.new
+    fi
+    if ! grep -Fq "$entry" "$menu"; then
+        grep -Fq "$entry" /tmp/menuTree.js.new || exit 1
         if grep -q " $menu " /proc/mounts; then umount "$menu"; fi
         mv /tmp/menuTree.js.new /tmp/menuTree.js
         mount -o bind /tmp/menuTree.js "$menu"
     fi
+    if [ -n "$old" ]; then
+        rm -f "$web/$old"
+        title=$web/${old%.asp}.title
+        if [ -f "$title" ] && [ "$(cat "$title")" = Tailscale ]; then rm "$title"; fi
+    fi
     flock -u 8
     cru a TailscaleStatus "* * * * * $dir/ui.sh status"
-    echo "Merlin menu: Advanced Settings > Tailscale (/$am_webui_page)"
+    echo "Merlin menu: Advanced Settings > Tailscale ($url)"
 }
 
 # Only publish the fields the page displays. Never serve raw LocalAPI output.

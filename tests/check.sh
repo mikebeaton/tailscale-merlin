@@ -3,7 +3,7 @@
 set -eu
 for file in bundle.sh install.sh tailscale-merlin ui/ui.sh; do sh -n "$file"; done
 ./bundle.sh | cmp - install.sh
-sed -n '/^<script>$/,/^<\/script>$/p' ui/Tailscale.asp | sed '1d;$d' | node --check
+sed -n '/^<script>$/,/^<\/script>$/p' ui/Tailscale_Merlin.asp | sed '1d;$d' | node --check
 
 # A truncated download must not start installing, even between complete commands.
 # Check the syntax only: never run the real installer on the build host.
@@ -15,7 +15,7 @@ trap 'rm -rf "$t"' EXIT
 mkdir -p "$t/payload/ui"
 sed -n '/^cat > tailscale-merlin /,/^# Check for conflicts/p' install.sh > "$t/extract"
 (cd "$t/payload" && sh "$t/extract")
-for file in tailscale-merlin ui/ui.sh ui/Tailscale.asp; do cmp "$file" "$t/payload/$file"; done
+for file in tailscale-merlin ui/ui.sh ui/Tailscale_Merlin.asp; do cmp "$file" "$t/payload/$file"; done
 
 # Exercise the actual setup and snapshot functions with synthetic LocalAPI replies.
 mkdir "$t/web" "$t/run" "$t/bin"
@@ -194,3 +194,38 @@ report '[]'
 if online_warnings "$T/wrong-slot"; then exit 1; fi
 MOCK
 sh "$t/check-health"
+
+# Exercise the sidebar in a temporary web root, without mounting anything.
+sed -n '/^page=/,/^# Only publish/p' ui/ui.sh | sed 's|/tmp/|$T/|g; s|/proc/mounts|$T/menu-mounts|g' > "$t/menu-test"
+cat >> "$t/menu-test" <<'MOCK'
+dir=ui
+web=$T/web
+menu=$T/menu
+nvram() { echo am_addons; }
+flock() { :; }
+cru() { :; }
+mount() { cp "$3" "$menu"; echo "tmpfs $menu tmpfs rw" > "$T/menu-mounts"; }
+umount() { [ "$1" = "$menu" ] || exit 1; touch "$T/unmounted"; }
+: > "$T/menu-mounts"
+echo 'url: "Main_Analysis_Content.asp"
+return menuTree;' > "$menu"
+register
+register
+[ ! -e "$T/unmounted" ]
+[ "$(grep -Fc 'url: "/user/Tailscale_Merlin.asp"' "$menu")" = 1 ]
+cmp "$web/Tailscale_Merlin.asp" "$dir/Tailscale_Merlin.asp"
+# A previous version used an allocated slot, not necessarily the first one.
+sed 's|/user/Tailscale_Merlin.asp|user12.asp|' "$menu" > "$T/old-menu"
+cp "$T/old-menu" "$menu"
+echo unrelated > "$web/user12.asp"
+if (register); then exit 1; fi
+cmp "$T/old-menu" "$menu"
+grep -qx unrelated "$web/user12.asp"
+cp "$dir/Tailscale_Merlin.asp" "$web/user12.asp"
+echo Tailscale > "$web/user12.title"
+register
+[ -e "$T/unmounted" ]
+[ ! -e "$web/user12.asp" ] && [ ! -e "$web/user12.title" ] || exit 1
+grep -Fq 'url: "/user/Tailscale_Merlin.asp"' "$menu"
+MOCK
+sh "$t/menu-test"

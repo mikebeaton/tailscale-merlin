@@ -2,6 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<base href="/">
 <title>Tailscale - Asuswrt-Merlin</title>
 <link rel="icon" href="/images/favicon.png">
 <link rel="stylesheet" href="/index_style.css">
@@ -37,6 +38,8 @@
 </style>
 <script>
 function showTailscale() {
+    // Merlin normally compares the filename alone with the sidebar URL.
+    current_url = location.pathname;
     document.form.current_page.value = document.form.next_page.value = location.pathname.slice(1);
     show_menu();
     refreshStatus();
@@ -233,7 +236,7 @@ function refreshStatus() {
     <ul class="formfontdesc links">
         <li><a href="https://login.tailscale.com/admin/machines" target="_blank" rel="noopener noreferrer">Tailscale Admin</a> Manage devices and approve routes.</li>
     </ul>
-    <div class="credit">Tailscale integration by <a href="https://github.com/mikebeaton/tailscale-merlin" target="_blank" rel="noopener noreferrer">tailscale-merlin</a></div>
+    <div class="credit">Tailscale integration provided by <a href="https://github.com/mikebeaton/tailscale-merlin" target="_blank" rel="noopener noreferrer">tailscale-merlin</a></div>
 </div></td><td width="10"></td></tr></table>
 </form><div id="footer"></div>
 </body>
