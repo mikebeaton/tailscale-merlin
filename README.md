@@ -75,4 +75,8 @@ Remove the router from [Machines](https://login.tailscale.com/admin/machines) if
 
 ## Test builds
 
-Download the `installer` artifact from a successful [Actions run](https://github.com/mikebeaton/tailscale-merlin/actions/workflows/installer.yml), unzip it and copy `install.sh` to `/tmp` on the router. Run `sh /tmp/install.sh` over SSH. To build locally, run `./bundle.sh > install.sh`. Pushing a version tag such as `v1.0.0` publishes the tested installer and checksum; tags such as `v1.0.0-rc1` create prereleases.
+Download the `installer` artifact from a successful [Actions run](https://github.com/mikebeaton/tailscale-merlin/actions/workflows/installer.yml), unzip it and copy `install.sh` to `/tmp` on the router. Run `sh /tmp/install.sh` over SSH. To build locally, run `./bundle.sh > install.sh`.
+
+## Releases
+
+A version tag such as `v1.0.0` pushed to GitHub publishes the tested installer and checksum; tags such as `v1.0.0-rc1` create prereleases.
