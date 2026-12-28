@@ -5,8 +5,10 @@ const page = require('node:fs').readFileSync('ui/Tailscale_Merlin.asp', 'utf8');
 const script = page.split('<script>')[1].split('</script>')[0];
 const url = 'https://login.tailscale.com/a/test-only';
 
-async function test(routes, consent, error, blocked = false) {
-    const fields = {modelName_top:{textContent:'RT-TEST'}, 'ts-wait':{content:{cloneNode: () => 'template'}}}, requests = [], prompts = [];
+const key = '123456789abc';
+async function test(routes, consent, error, blocked = false, subnet = '192.168.1.0/24', lanOnly = false) {
+    const fields = {modelName_top:{textContent:'RT-TEST'}, 'ts-wait':{content:{cloneNode: () => 'template'}}}, requests = [];
+    const dialog = fields['ts-choice'] = {open:false, showModal() { this.open = true; }, close() { this.open = false; }};
     const popup = {'router-model':{}, 'sign-in-status':{}, 'close-tab':{hidden:true}};
     const signal = {aborted:false}, opened = [];
     let target, closed = false, polls = 0;
@@ -19,8 +21,7 @@ async function test(routes, consent, error, blocked = false) {
         URLSearchParams,
         AbortSignal: {timeout(ms) { assert.equal(ms, 35000); return signal; }},
         window: {
-            open(...args) { opened.push(args); return blocked ? null : tab; },
-            confirm(text) { prompts.push(text); return consent; }
+            open(...args) { opened.push(args); return blocked ? null : tab; }
         },
         document: {getElementById(id) { return fields[id] ??= {}; }},
         setTimeout(fn, ms) { if (ms === 1000) fn(); }, clearTimeout() {},
@@ -33,18 +34,44 @@ async function test(routes, consent, error, blocked = false) {
             }
             if (++polls > 3) throw Error('Unexpected poll');
             if (error === 'stall' && polls === 2) { signal.aborted = true; throw Error('Timeout'); }
-            const request = requests[0].split('_').pop();
+            const request = requests[0].slice('start_tailscalereg_'.length);
             return {json: async () => polls === 1 ? {request:'old',error:'prefs'} :
-                error ? {request,error} : {url,until:Date.now()/1000+600}};
+                error ? {request,error} : {url,routeKey:consent === 'keep' ? key : '',until:Date.now()/1000+600}};
         }
     };
-    vm.runInNewContext(script + ';savedRoutes = ' + JSON.stringify(routes), ctx);
+    vm.runInNewContext(script + ';savedRoutes = ' + JSON.stringify(routes) + ';routeKey = ' + JSON.stringify(routes.length ? key : ''), ctx);
+    ctx.configureLAN({subnet, routes, state:'NeedsLogin'});
     await ctx.registerDevice();
-    assert.equal(prompts.length, routes.length ? 1 : 0);
-    for (const route of routes) assert(prompts[0].includes(route));
-    if (routes.length && !consent) return assert.equal(requests.length, 0);
+    if (routes.length) {
+        assert(dialog.open);
+        assert.equal(fields['ts-saved'].textContent, routes.join(', '));
+        assert.equal(fields['ts-keep'].checked, lanOnly);
+        assert.equal(fields['ts-list'].hidden, lanOnly);
+        assert.equal(fields['ts-general'].hidden, lanOnly);
+        assert.equal(fields['ts-lan-hint'].hidden, !lanOnly);
+        assert.equal(fields['ts-keep-label'].textContent, lanOnly ? 'Keep advertising LAN (' + subnet + ')' : 'Keep advertised routes');
+        if (lanOnly) assert.match(fields['ts-lan-hint'].textContent, /whichever tailnet/);
+        assert.equal(opened.length, 0);
+        assert.equal(requests.length, 0);
+        if (!consent) {
+            fields['ts-keep'].checked = !lanOnly;
+            dialog.close();
+            await ctx.registerDevice();
+            assert.equal(fields['ts-keep'].checked, lanOnly);
+            return assert.equal(requests.length, 0);
+        }
+        fields['ts-keep'].checked = consent === 'keep';
+        fields['ts-keep'].onchange();
+        if (lanOnly && consent === 'clear') assert.match(fields['ts-lan-hint'].textContent, /cleared before sign-in/);
+        if (consent === 'changed-lan') ctx.configureLAN({subnet:'10.0.0.0/8', routes, state:'NeedsLogin'});
+        if (consent === 'stale') vm.runInContext('routeKey = "changed"', ctx);
+        await fields['ts-confirm'].onclick();
+        assert(!dialog.open);
+        if (consent === 'stale' || consent === 'changed-lan') return assert.equal(requests.length, 0);
+    }
     assert.equal(requests.length, 1);
-    assert.match(requests[0], routes.length ? /^start_tailscalereg_c\d+$/ : /^start_tailscalereg_n\d+$/);
+    const action = consent === 'keep' ? 'k' : routes.length ? 'c' : 'n';
+    assert.match(requests[0], new RegExp('^start_tailscalereg_' + action + '[0-9]+' + (routes.length ? '_' + key : '') + '$'));
     assert.equal(polls, 2);
     assert.equal(target, error || blocked ? undefined : url);
     assert.equal(closed, false);
@@ -65,7 +92,7 @@ async function test(routes, consent, error, blocked = false) {
         await ctx.registerDevice();
         assert.equal(requests.length, 1);
         assert.equal(polls, 2);
-        assert.equal(prompts.length, routes.length ? 1 : 0);
+        assert(!dialog.open);
         assert.equal(opened.length, 3);
         for (const args of opened.slice(1)) assert.deepEqual(args, [url, '_blank', 'noopener,noreferrer']);
     }
@@ -77,7 +104,7 @@ async function test(routes, consent, error, blocked = false) {
 async function reload(login, routes = []) {
     const fields = {'ts-register':{hidden:true, value:'Register'}};
     const calls = [], opened = [];
-    const data = {state:'NeedsLogin', time:Date.now()/1000, routes, subnet:'192.168.1.0/24'};
+    const data = {state:'NeedsLogin', time:Date.now()/1000, routes, routeKey:routes.length ? key : '', subnet:'192.168.1.0/24'};
     let expire;
     const ctx = {
         AbortSignal,
@@ -92,7 +119,7 @@ async function reload(login, routes = []) {
     vm.runInNewContext(script, ctx);
     await ctx.refreshStatus();
     assert.equal(fields['ts-register'].hidden, false);
-    assert.equal(calls.length, routes.length ? 1 : 2);
+    assert.equal(calls.length, 2);
     assert.equal(opened.length, 0);
     return {ctx, fields, calls, opened, expire, data};
 }
@@ -117,8 +144,25 @@ async function reload(login, routes = []) {
     }
     const changed = await reload({url,until}, ['192.168.1.0/24']);
     assert.equal(changed.fields['ts-register'].value, 'Register');
+    const kept = await reload({url,until,routeKey:key}, ['192.168.1.0/24']);
+    assert.equal(kept.fields['ts-register'].value, 'Continue registration');
+    await kept.ctx.registerDevice();
+    assert.equal(kept.calls.length, 2);
+    assert.deepEqual(kept.opened, [[url, '_blank', 'noopener,noreferrer']]);
+    kept.data.routeKey = 'changed';
+    await kept.ctx.refreshStatus();
+    assert.equal(kept.fields['ts-register'].value, 'Register');
     await test([]);
-    await test(['192.168.1.0/24'], false);
+    const lan = '192.168.1.0/24';
+    for (const choice of ['keep', 'clear', 'changed-lan', 'stale', false]) {
+        await test([lan], choice, null, false, lan, true);
+    }
+    await test([lan], false, null, false, '');
+    await test(['0.0.0.0/0'], false, null, false, '0.0.0.0/0');
+    await test(['::/0'], false);
+    await test([lan, '10.0.0.0/8'], false);
+    await test(['192.168.1.0/24','::/0','0.0.0.0/0'], 'keep');
+    await test(['192.168.1.0/25'], false);
     await test(['192.168.1.0/24', '::/0'], true);
     await test([], false, 'login');
     await test([], false, 'stall');

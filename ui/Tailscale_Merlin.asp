@@ -34,6 +34,15 @@
 #ts .credit a {color:inherit; text-decoration:underline}
 #ts .credit a:hover {color:white}
 #ts-time {float:right; font-size:12px; font-weight:normal; color:#e0e6e9}
+#ts-choice {box-sizing:border-box; width:440px; max-width:94vw; background:#4d595d; color:white;
+    font:14px/1.45 Arial,sans-serif; border:1px solid #71838a; border-radius:6px; padding:20px}
+#ts-choice::backdrop {background:rgba(0,0,0,.55)}
+#ts-choice h2 {font-size:17px; margin:0 0 14px; text-shadow:1px 1px black}
+#ts-choice p {margin:10px 0}
+#ts-saved {display:block; background:#303c40; padding:8px 12px; overflow-wrap:anywhere}
+#ts-choice label {display:block; font-weight:bold; margin-top:16px; cursor:pointer}
+#ts-choice .actions {display:flex; justify-content:flex-end; gap:10px; flex-wrap:wrap; margin-top:18px}
+#ts-choice button:focus-visible {outline:2px solid white}
 </style>
 <script>
 function showTailscale() {
@@ -49,6 +58,8 @@ async function requestService(action, signal) {
     if ((await response.json()).run_service !== action) throw Error('Event rejected');
 }
 let savedRoutes = [];
+let detectedLAN = '';
+let routeKey = '';
 let pendingLogin = null;
 let expiryTimer;
 async function readLogin(signal) {
@@ -67,25 +78,52 @@ function setLogin(login) {
     note.textContent = '';
     if (!login) return;
     const deadline = login.until * 1000;
-    note.textContent = 'Complete sign-in by ' + new Date(deadline).toLocaleTimeString() + '.';
+    note.textContent = 'Complete sign-in by ' + new Date(deadline).toLocaleTimeString() + '.' +
+        (login.routeKey ? ' Saved routes will be advertised to the tailnet you join.' : '');
     expiryTimer = setTimeout(() => {
         setLogin(null);
         note.textContent = 'Link expired. Click Register to try again.';
     }, deadline - Date.now());
 }
-async function registerDevice() {
-    const button = document.getElementById('ts-register');
-    if (button.disabled) return;
-    // A background tab's expiry timer may not have fired yet.
-    if (validLogin(pendingLogin)) {
+function registerDevice() {
+    if (document.getElementById('ts-register').disabled) return;
+    if (validLogin(pendingLogin) && (pendingLogin.routeKey || '') === routeKey) {
         window.open(pendingLogin.url, '_blank', 'noopener,noreferrer');
         return;
     }
     setLogin(null);
-    const clear = savedRoutes.length > 0;
-    if (clear && !window.confirm('Clear all saved route advertisements before signing in?\n\n' +
-        savedRoutes.join(', ') + '\n\nThis includes manually configured routes and any exit-node advertisement. You’ll need to advertise them again, even if you cancel sign-in.')) return;
-    const request = (clear ? 'c' : 'n') + Math.floor(Math.random() * 100000000);
+    if (!savedRoutes.length) return startRegistration('n', '');
+    const dialog = document.getElementById('ts-choice');
+    const keep = document.getElementById('ts-keep');
+    const reviewed = routeKey;
+    const lan = detectedLAN;
+    const lanOnly = !!lan && lan !== '0.0.0.0/0' && savedRoutes.length === 1 && savedRoutes[0] === lan;
+    document.getElementById('ts-list').hidden = lanOnly;
+    document.getElementById('ts-saved').textContent = savedRoutes.join(', ');
+    document.getElementById('ts-keep-label').textContent = lanOnly ? 'Keep advertising LAN (' + lan + ')' : 'Keep advertised routes';
+    document.getElementById('ts-general').hidden = lanOnly;
+    const hint = document.getElementById('ts-lan-hint');
+    hint.hidden = !lanOnly;
+    keep.checked = lanOnly;
+    keep.onchange = () => {
+        hint.textContent = keep.checked
+            ? 'This LAN will be advertised to whichever tailnet you join.'
+            : 'The LAN advertisement will be cleared before sign-in, even if you subsequently cancel sign-in.';
+    };
+    keep.onchange();
+    document.getElementById('ts-confirm').onclick = () => {
+        dialog.close();
+        if (!reviewed || reviewed !== routeKey || lan !== detectedLAN) {
+            document.getElementById('ts-join-note').textContent = 'Saved routes have changed. Review them again.';
+            return;
+        }
+        return startRegistration(keep.checked ? 'k' : 'c', reviewed);
+    };
+    dialog.showModal();
+}
+async function startRegistration(choice, reviewed) {
+    const button = document.getElementById('ts-register');
+    const request = choice + Math.floor(Math.random() * 100000000) + (reviewed ? '_' + reviewed : '');
     const errors = {
         state: 'Could not confirm that registration is needed. Refresh Merlin and try again.',
         confirm: 'Saved routes have changed. Refresh Merlin and review them before registering.',
@@ -120,6 +158,15 @@ async function registerDevice() {
                 break;
             }
             if (!validLogin(login)) continue;
+            if ((login.routeKey || '') !== (choice === 'k' ? reviewed : '')) {
+                message = 'A different registration is in progress. Refresh Merlin to check it.';
+                break;
+            }
+            // The next status poll may not yet reflect the confirmed withdrawal.
+            if (choice === 'c') {
+                savedRoutes = [];
+                routeKey = '';
+            }
             setLogin(login);
             if (tab && !tab.closed) tab.location.replace(login.url);
             return;
@@ -169,7 +216,8 @@ function configureLAN(data) {
     const subnet = data.subnet;
     const valid = /^\d{1,3}(\.\d{1,3}){3}\/\d{1,2}$/.test(subnet);
     const enabled = data.routes.includes(subnet);
-    document.getElementById('ts-subnet').textContent = valid ? subnet : '';
+    detectedLAN = valid ? subnet : '';
+    document.getElementById('ts-subnet').textContent = detectedLAN;
     box.disabled = !valid || data.state !== 'Running';
     box.checked = enabled;
     button.hidden = true;
@@ -214,6 +262,7 @@ function refreshStatus() {
             get('time').textContent = 'Last checked: ' + time.toLocaleTimeString();
             if (Date.now() - time > 180000) throw Error('Stale status');
             savedRoutes = data.routes;
+            routeKey = data.routeKey || '';
             configureLAN(data);
             const running = data.state === 'Running';
             const online = running && data.online;
@@ -237,15 +286,15 @@ function refreshStatus() {
             const register = get('register');
             if (data.state !== 'NeedsLogin') {
                 register.hidden = true;
+                if (get('choice').open) get('choice').close();
                 setLogin(null);
             } else if (register.hidden) {
                 // Restore an existing link on page load, before offering a fresh registration.
-                if (!savedRoutes.length) {
-                    const login = await readLogin(AbortSignal.timeout(3000)).catch(() => null);
-                    if (validLogin(login)) setLogin(login);
-                }
+                const login = await readLogin(AbortSignal.timeout(3000)).catch(() => null);
+                if (validLogin(login) && (login.routeKey || '') === routeKey &&
+                    (!savedRoutes.length || routeKey)) setLogin(login);
                 register.hidden = false;
-            } else if (pendingLogin && (savedRoutes.length || !validLogin(pendingLogin))) {
+            } else if (pendingLogin && ((pendingLogin.routeKey || '') !== routeKey || !validLogin(pendingLogin))) {
                 setLogin(null);
             }
             if (['NeedsLogin', 'NeedsMachineAuth', 'Starting', 'NoState'].includes(data.state)) setTimeout(refreshStatus, 3000);
@@ -294,6 +343,23 @@ function refreshStatus() {
         </section>
     </main>
 </template>
+<dialog id="ts-choice" aria-labelledby="ts-choice-title">
+    <h2 id="ts-choice-title">Register this router with Tailscale?</h2>
+    <div id="ts-list">
+        <p>Saved route advertisements:</p>
+        <strong id="ts-saved"></strong>
+    </div>
+    <label><input id="ts-keep" type="checkbox" autocomplete="off" autofocus> <span id="ts-keep-label">Keep advertised routes</span></label>
+    <p id="ts-lan-hint" aria-live="polite"></p>
+    <div id="ts-general">
+        <p>If ticked, these routes will be advertised to whichever tailnet you join.</p>
+        <p>Otherwise, all saved routes will be cleared before sign-in, including manually configured routes and any exit-node advertisement. You’ll need to advertise them again, even if you subsequently cancel sign-in.</p>
+    </div>
+    <div class="actions">
+        <button type="button" class="button_gen" onclick="document.getElementById('ts-choice').close()">Cancel</button>
+        <button type="button" class="button_gen" id="ts-confirm">Register</button>
+    </div>
+</dialog>
 <div id="TopBanner"></div><div id="Loading" class="popup_bg"></div>
 <form name="form">
 <input type="hidden" name="current_page"><input type="hidden" name="next_page">

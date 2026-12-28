@@ -29,7 +29,7 @@ if [ "$2" = logout ]; then
     echo '{"AdvertiseRoutes":null}' > "$T/prefs"
 elif [ "$2" = set ] && [ "$3" = --accept-dns=false ]; then
     if [ -e "$T/refuse" ]; then echo 'secret https://login.tailscale.com/a/private' >&2; exit 1; fi
-    if [ ! -e "$T/keep" ]; then
+    if [ "${5:-}" = --advertise-routes= ] && [ ! -e "$T/keep" ]; then
         jq '.AdvertiseRoutes=null' "$T/prefs" > "$T/new" && mv "$T/new" "$T/prefs"
     fi
 else
@@ -51,7 +51,11 @@ flock() { :; }
 # Signing in is asynchronous. Complete it only after a validated link appears.
 interactive_login() {
     echo login >> "$T/calls"
-    jq -e '.AdvertiseRoutes == null' "$T/prefs" >/dev/null || exit 1
+    if [ -e "$T/preserved" ]; then
+        cmp "$T/preserved" "$T/prefs" || exit 1
+    else
+        jq -e '.AdvertiseRoutes == null' "$T/prefs" >/dev/null || exit 1
+    fi
     [ ! -e "$T/no-login" ]
 }
 sleep() {
@@ -79,7 +83,7 @@ jq -e '.state == "Running" and .routes == [] and .subnet == ""' "$web/tailscale-
 if grep -Eq 'test-only|private' "$web/tailscale-merlin.asp"; then exit 1; fi
 grep -Fxq 'cli set --accept-dns=false --auto-update=false --advertise-routes= --advertise-exit-node=false' "$T/calls"
 grep -Fxq 'login' "$T/calls"
-if (setup c2); then exit 1; fi
+if (setup n2); then exit 1; fi
 [ "$(wc -l < "$T/calls")" -eq 2 ]
 echo '192.168.4.0/23 src 192.168.4.22' > "$T/net"
 route start tailscalelan_192_168_4_0_23
@@ -137,16 +141,39 @@ echo 1 > "$T/ipv4"
 if (setup n3); then exit 1; fi
 jq -e '.error == "confirm" and .request == "n3"' "$web/tailscale-register.asp" >/dev/null
 [ ! -s "$T/calls" ]
+status
+id=$(jq -er '.routeKey | select(length==12)' "$web/tailscale-merlin.asp")
+if (setup k3_aaaaaaaaaaaa); then exit 1; fi
+if (setup c3_aaaaaaaaaaaa); then exit 1; fi
+[ ! -s "$T/calls" ]
 touch "$T/refuse"
-if (setup c4); then exit 1; fi
-jq -e '. == {request:"c4",error:"prefs"}' "$web/tailscale-register.asp" >/dev/null
+if (setup "c4_$id"); then exit 1; fi
+jq -e --arg req "c4_$id" '. == {request:$req,error:"prefs"}' "$web/tailscale-register.asp" >/dev/null
 rm "$T/refuse"
 touch "$T/keep"
-if (setup c5); then exit 1; fi
+if (setup "c5_$id"); then exit 1; fi
 [ -e "$T/forward-lan" ] && [ "$(cat "$T/ipv4")" = 1 ] || exit 1
 if grep -Fxq login "$T/calls"; then exit 1; fi
 rm "$T/keep" "$T/health"
-(setup c6)
+# Keep preserves the full saved list and both forwarding markers, including
+# when login cannot start. No advertisement flags should reach tailscale set.
+cp "$T/prefs" "$T/preserved"
+touch "$T/no-login"
+if (setup "k5_$id"); then exit 1; fi
+jq -e '.error == "login"' "$web/tailscale-register.asp" >/dev/null
+cmp "$T/prefs" "$T/preserved"
+rm "$T/no-login"
+: > "$T/calls"
+(setup "k6_$id")
+grep -Fxq 'cli set --accept-dns=false --auto-update=false' "$T/calls"
+jq -e --arg key "$id" '.routeKey==$key' "$T/link" >/dev/null
+jq -e --arg key "$id" '.state=="Running" and .routeKey==$key and (.routes|length)==4' "$web/tailscale-merlin.asp" >/dev/null
+cmp "$T/prefs" "$T/preserved"
+[ -e "$T/forward-lan" ] && [ -e "$T/run/forwarding" ] && [ "$(cat "$T/ipv4")" = 1 ] || exit 1
+rm "$T/preserved"
+echo NeedsLogin > "$T/state"
+: > "$T/calls"
+(setup "c6_$id")
 jq -e '.state == "Running" and .routes == []' "$web/tailscale-merlin.asp" >/dev/null
 jq -e '.Hostname == "keep"' "$T/prefs" >/dev/null
 [ ! -e "$T/forward-lan" ] && [ "$(cat "$T/ipv4")" = 0 ] || exit 1

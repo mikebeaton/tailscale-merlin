@@ -74,12 +74,22 @@ lan_subnet() {
     ip -4 route show dev "$(nvram get lan_ifname)" scope link proto kernel |
         awk '$1 ~ /^[0-9.]+\/[0-9]+$/ {net=$1; n++} END {if (n==1) print net}'
 }
+# Bind a registration choice to the exact list shown, without accepting routes
+# from the browser. The short digest detects a changed list, not authorisation.
+advertised_routes() {
+    api prefs | jq -ce 'select(has("AdvertiseRoutes")) | (.AdvertiseRoutes // []) | sort'
+}
+route_key() {
+    if [ "$1" != '[]' ]; then printf '%s' "$1" | openssl dgst -sha256 -r | cut -c1-12; fi
+}
 status() {
+    routes=$(advertised_routes) || routes='[]'
     v4=$(cat /proc/sys/net/ipv4/ip_forward 2>/dev/null || :)
     v6=$(cat /proc/sys/net/ipv6/conf/all/forwarding 2>/dev/null || :)
     # Escape markup in health messages before serving the JSON as an ASP file.
-    { api 'status?peers=false'; api prefs; } | jq -res --arg subnet "$(lan_subnet)" --arg v4 "$v4" --arg v6 "$v6" '
-        .[0] as $s | .[1] as $p | ($p.AdvertiseRoutes // []) as $routes |
+    api 'status?peers=false' | jq -re --arg subnet "$(lan_subnet)" --arg v4 "$v4" --arg v6 "$v6" \
+        --argjson routes "$routes" --arg routeKey "$(route_key "$routes")" '
+        . as $s |
         {time: now | floor,
          state: ($s.BackendState // "Unavailable"), online: ($s.Self.Online == true),
          version: ($s.Version // "" | split("-")[0]),
@@ -87,7 +97,7 @@ status() {
              select($s.BackendState != "NeedsLogin" or . != "Tailscale is stopped.") |
              gsub("https://login[.]tailscale[.]com/a/[^[:space:]]+"; "[sign-in link]")],
          ip: ([$s.TailscaleIPs[]? | select(contains(":") | not)][0]),
-         subnet: $subnet, routes: $routes,
+         subnet: $subnet, routes: $routes, routeKey: $routeKey,
          lanAllowed: (if $s.BackendState == "Running" and $s.Self.Online == true and
              $subnet != "" and ($routes | index($subnet) != null) and
              ($s.Self.AllowedIPs | type == "array" and length > 0)
@@ -190,8 +200,8 @@ interactive_login() {
 # explicitly, even when tailscaled still has the removed node's key.
 setup() {
     request=$1
-    case $request in [cn][0-9]*) ;; *) exit 1;; esac
-    case ${request#?} in *[!0-9]*) exit 1;; esac
+    case $request in *[!0-9a-fkn_]*) exit 1;; esac
+    printf '%s\n' "$request" | grep -Eq '^(n[0-9]+|[ck][0-9]+_[0-9a-f]{12})$' || exit 1
     link=$web/tailscale-register.asp
     run=/var/run/tailscale-merlin
     umask 077
@@ -200,13 +210,22 @@ setup() {
     flock -x 8
     rm -f "$link"
     api 'status?peers=false' | jq -e '.BackendState=="NeedsLogin"' >/dev/null || registration_error state
-    count=$(api prefs | jq -er 'select(has("AdvertiseRoutes")) | .AdvertiseRoutes // [] | length') || registration_error prefs
-    # Recheck under the route lock. A stale page must not clear routes silently.
-    if [ "$count" != 0 ] && [ "${request#c}" = "$request" ]; then registration_error confirm; fi
-    /jffs/scripts/tailscale-merlin cli set --accept-dns=false --auto-update=false \
-        --advertise-routes= --advertise-exit-node=false >/dev/null 2>&1 || registration_error prefs
-    api prefs | jq -e 'has("AdvertiseRoutes") and (.AdvertiseRoutes | length == 0)' >/dev/null || registration_error prefs
-    if [ "$(nvram get sw_mode)" = 3 ] && [ "$(nvram get wlc_psta)" = 1 ]; then
+    routes=$(advertised_routes) || registration_error prefs
+    key=$(route_key "$routes")
+    case $request in
+        n*) [ "$routes" = '[]' ] || registration_error confirm;;
+        *) [ "${request#*_}" = "$key" ] || registration_error confirm;;
+    esac
+    set -- --accept-dns=false --auto-update=false
+    case $request in
+        k*) ;; # Keep all advertisements and leave forwarding alone.
+        *)  set -- "$@" --advertise-routes= --advertise-exit-node=false
+            routes='[]'
+            key=;;
+    esac
+    /jffs/scripts/tailscale-merlin cli set "$@" >/dev/null 2>&1 || registration_error prefs
+    [ "$(advertised_routes)" = "$routes" ] || registration_error prefs
+    if [ "$routes" = '[]' ] && [ "$(nvram get sw_mode)" = 3 ] && [ "$(nvram get wlc_psta)" = 1 ]; then
         release_forwarding
     fi
     flock -u 8
@@ -222,9 +241,9 @@ setup() {
         case $state in
             Running|NeedsMachineAuth|Starting) break;;
             NeedsLogin)
-                if printf '%s' "$reply" | jq -ce --argjson deadline "$deadline" '
+                if printf '%s' "$reply" | jq -ce --argjson deadline "$deadline" --arg routeKey "$key" '
                     .AuthURL // "" | select(test("^https://login[.]tailscale[.]com/a/[a-zA-Z0-9_-]+\\z")) |
-                    {url: ., until: $deadline}' > "$run/login.new"; then
+                    {url: ., until: $deadline, routeKey: $routeKey}' > "$run/login.new"; then
                     mv "$run/login.new" "$link"
                 else
                     rm -f "$link"
