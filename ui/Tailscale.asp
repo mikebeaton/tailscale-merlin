@@ -228,7 +228,7 @@ function refreshStatus() {
             <input type="button" id="ts-apply" class="button_gen" value="Apply" hidden>
             <div id="ts-route-note" role="status"></div>
         </td></tr>
-        <tr><th>Version</th><td id="ts-version">—</td></tr>
+        <tr><th>Tailscale Version</th><td id="ts-version">—</td></tr>
     </table>
     <ul class="formfontdesc links">
         <li><a href="https://login.tailscale.com/admin/machines" target="_blank" rel="noopener noreferrer">Tailscale Admin</a> Manage devices and approve routes.</li>
