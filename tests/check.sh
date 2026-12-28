@@ -1,0 +1,69 @@
+#!/bin/sh
+# Run in the repository root. Never touch a real service, router or account.
+set -eu
+for file in bundle.sh install.sh tailscale-merlin ui/ui.sh; do sh -n "$file"; done
+./bundle.sh | cmp - install.sh
+sed -n '/^<script>$/,/^<\/script>$/p' ui/Tailscale.asp | sed '1d;$d' | node --check
+
+# Extract the embedded files, stopping before any installation commands.
+t=$(mktemp -d)
+trap 'rm -rf "$t"' EXIT
+mkdir -p "$t/payload/ui"
+sed -n '/^cat > tailscale-merlin /,/^# Check for conflicts/p' install.sh > "$t/extract"
+(cd "$t/payload" && sh "$t/extract")
+for file in tailscale-merlin ui/ui.sh ui/Tailscale.asp; do cmp "$file" "$t/payload/$file"; done
+
+# Exercise the actual setup and snapshot functions with synthetic LocalAPI replies.
+mkdir "$t/web" "$t/run" "$t/bin"
+cat > "$t/bin/service" <<'MOCK'
+#!/bin/sh
+echo "$*" >> "$T/calls"
+if [ "$2" = up ]; then
+    i=0
+    while [ ! -e "$T/web/tailscale-register.asp" ]; do
+        i=$((i+1)); [ "$i" -le 60 ] || exit 1
+        sleep 0.1
+    done
+    cp "$T/web/tailscale-register.asp" "$T/link"
+    echo Running > "$T/state"
+fi
+MOCK
+chmod +x "$t/bin/service"
+export T=$t
+sed -e 's@/jffs/scripts/tailscale-merlin@$T/bin/service@g' \
+    -e 's@/var/run/tailscale-merlin@$T/run@g' -e 's@/www/user@$T/web@g' \
+    -e '/^case ${1:-} in/,$d' ui/ui.sh > "$t/test"
+cat >> "$t/test" <<'MOCK'
+nvram() { echo br0; }
+ip() { cat "$T/net"; }
+flock() { :; }
+api() {
+    case $1 in
+        prefs) cat "$T/prefs";;
+        *) printf '{"BackendState":"%s","AuthURL":"https://login.tailscale.com/a/test-only","Self":{"Online":true}}\n' "$(cat "$T/state")";;
+    esac
+}
+echo '{"RunWebClient":true,"AdvertiseRoutes":null,"secret":"private"}' > "$T/prefs"
+: > "$T/net"
+echo NeedsLogin > "$T/state"
+setup
+jq -e '.url == "https://login.tailscale.com/a/test-only" and .until > now' "$T/link" >/dev/null
+[ ! -e "$web/tailscale-register.asp" ]
+jq -e '.state == "Running" and .management and .routes == [] and .subnet == ""' "$web/tailscale-merlin.asp" >/dev/null
+if grep -Eq 'test-only|private' "$web/tailscale-merlin.asp"; then exit 1; fi
+grep -Fxq 'cli up --accept-dns=false --timeout=10m' "$T/calls"
+grep -Fxq 'cli set --auto-update=false --webclient' "$T/calls"
+setup
+[ "$(wc -l < "$T/calls")" -eq 2 ]
+echo '192.168.4.0/23 src 192.168.4.22' > "$T/net"
+route start tailscalelan_192_168_4_0_23
+grep -Fxq 'cli set --advertise-routes=192.168.4.0/23' "$T/calls"
+echo '{"AdvertiseRoutes":["192.168.4.0/23","10.1.0.0/16","::/0","0.0.0.0/0"]}' > "$T/prefs"
+route stop tailscalelan_192_168_4_0_23
+grep -Fxq 'cli set --advertise-routes=10.1.0.0/16' "$T/calls"
+echo '{"AdvertiseRoutes":["192.168.4.0/23"]}' > "$T/prefs"
+route stop tailscalelan_192_168_4_0_23
+grep -Fxq 'cli set --advertise-routes=' "$T/calls"
+if (route start tailscalelan_10_0_0_0_8); then exit 1; fi
+MOCK
+sh "$t/test"
