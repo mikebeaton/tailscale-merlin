@@ -74,6 +74,10 @@ status() {
              gsub("https://login[.]tailscale[.]com/a/[^[:space:]]+"; "[sign-in link]")],
          ip: ([$s.TailscaleIPs[]? | select(contains(":") | not)][0]),
          subnet: $subnet, routes: $routes,
+         lanAllowed: (if $s.BackendState == "Running" and $s.Self.Online == true and
+             $subnet != "" and ($routes | index($subnet) != null) and
+             ($s.Self.AllowedIPs | type == "array" and length > 0)
+             then ($s.Self.AllowedIPs | index($subnet) != null) else null end),
          forwardingDisabled: [
              if $v4 == "0" and any($routes[]; contains(":") | not) then "IPv4" else empty end,
              if $v6 == "0" and any($routes[]; contains(":")) then "IPv6" else empty end

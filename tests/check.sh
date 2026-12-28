@@ -80,6 +80,18 @@ echo '{"AdvertiseRoutes":["192.168.4.0/23"]}' > "$T/prefs"
 route stop tailscalelan_192_168_4_0_23
 grep -Fxq 'cli set --advertise-routes=' "$T/calls"
 if (route start tailscalelan_10_0_0_0_8); then exit 1; fi
+# Unknown, not allowed, allowed and not advertised, respectively.
+status
+jq -e 'has("lanAllowed") and .lanAllowed == null' "$web/tailscale-merlin.asp" >/dev/null
+echo '{"BackendState":"Running","Self":{"Online":true,"AllowedIPs":["100.64.0.1/32"]}}' > "$T/health"
+status
+jq -e '.lanAllowed == false' "$web/tailscale-merlin.asp" >/dev/null
+echo '{"BackendState":"Running","Self":{"Online":true,"AllowedIPs":["100.64.0.1/32","192.168.4.0/23"]}}' > "$T/health"
+status
+jq -e '.lanAllowed == true' "$web/tailscale-merlin.asp" >/dev/null
+echo '{"AdvertiseRoutes":null}' > "$T/prefs"
+status
+jq -e '.lanAllowed == null' "$web/tailscale-merlin.asp" >/dev/null
 # Text is preserved as JSON but cannot be interpreted as Merlin markup.
 echo '{"BackendState":"Running","Health":["First warning","<%test%> https://login.tailscale.com/a/test-only"]}' > "$T/health"
 status

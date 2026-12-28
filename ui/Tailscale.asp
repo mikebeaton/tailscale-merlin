@@ -16,7 +16,7 @@
 #ts {background:#4d595d; padding:14px 10px 22px; width:736px}
 #ts .splitLine {margin:10px 0 14px}
 #ts-status {font-weight:bold}
-#ts-status::before, #ts-join::before {content:""; display:inline-block; width:9px; height:9px; border-radius:50%; background:currentColor; margin-right:7px}
+#ts-status::before {content:""; display:inline-block; width:9px; height:9px; border-radius:50%; background:currentColor; margin-right:7px}
 #ts-status.online {color:#a6f2c0}
 #ts-routes {color:inherit}
 #ts .warning {color:#ffdb8a; font-weight:bold}
@@ -24,14 +24,13 @@
 #ts .links a {display:inline-block; min-width:150px; font:inherit; font-weight:bolder; color:#fff; text-decoration:underline}
 #ts [hidden] {display:none !important}
 #ts .action {border:0; padding:0; background:none; font:inherit; font-weight:bold; color:inherit; cursor:pointer; text-decoration:underline}
-#ts #ts-join, #ts #ts-warnings {color:#ffdb8a}
-#ts #ts-warnings {margin-left:12px; text-decoration-style:dotted}
-#ts #ts-unregister {float:right; color:white}
+#ts #ts-warnings {margin-left:12px; color:#ffdb8a; text-decoration-style:dotted}
+#ts #ts-register, #ts #ts-unregister {float:right; min-width:100px}
 #ts #ts-details {margin:6px 0 0; line-height:1.4; white-space:pre-line; overflow-wrap:anywhere}
 #ts #ts-login {color:white; text-decoration:underline; margin-left:12px}
 #ts #ts-join-note:not(:empty) {display:block; margin-top:5px}
 #ts #ts-apply {margin-left:12px; min-width:80px}
-#ts #ts-route-note {margin-top:5px; line-height:1.4}
+#ts #ts-route-note:not(:empty) {margin-top:5px; line-height:1.4}
 #ts .credit {margin:16px 5px 0; text-align:right; font-size:12px; color:#bfcacc}
 #ts .credit a {color:inherit; text-decoration:underline}
 #ts .credit a:hover {color:white}
@@ -49,7 +48,7 @@ async function requestService(action) {
     if ((await response.json()).run_service !== action) throw Error('Event rejected');
 }
 async function registerDevice() {
-    const button = document.getElementById('ts-join');
+    const button = document.getElementById('ts-register');
     const note = document.getElementById('ts-join-note');
     const link = document.getElementById('ts-login');
     // Open a tab on the click, before waiting for Merlin, to avoid popup blocking.
@@ -77,7 +76,7 @@ async function registerDevice() {
                 if (link.href === login.url) {
                     link.removeAttribute('href');
                     link.hidden = true;
-                    note.textContent = 'Link expired. Click Registration required to try again.';
+                    note.textContent = 'Link expired. Click Register to try again.';
                 }
             }, login.until * 1000 - Date.now());
             return;
@@ -119,14 +118,25 @@ function configureLAN(data) {
     box.disabled = !valid || data.state !== 'Running';
     box.checked = enabled;
     button.disabled = true;
-    note.textContent = data.state !== 'Running' ? 'Connect to Tailscale first.' :
-        !valid ? 'Could not identify a single LAN subnet.' : enabled ?
-        'In Tailscale Admin, open this router’s Edit route settings and approve the subnet if needed.' :
-        'To reach other devices on this LAN over Tailscale, tick Advertise LAN, click Apply, then approve the route in Tailscale Admin.';
+    note.className = '';
+    note.textContent = !valid && data.state === 'Running' ? 'Could not identify a single LAN subnet.' : '';
+    if (valid && enabled && data.lanAllowed !== true) {
+        if (data.lanAllowed === false) {
+            note.className = 'warning';
+            note.textContent = 'LAN advertised but not yet allowed. Check route approval in Tailscale Admin.';
+        } else {
+            note.textContent = 'Approval status unknown.';
+        }
+        // Pick up approval from the next status snapshot without undoing an edit.
+        setTimeout(() => {
+            if (!box.disabled && box.checked === enabled) refreshStatus();
+        }, 15000);
+    }
     box.onchange = () => { button.disabled = box.checked === enabled; };
     button.onclick = async () => {
         const action = (box.checked ? 'start' : 'stop') + '_tailscalelan_' + subnet.replace(/[./]/g, '_');
         box.disabled = button.disabled = true;
+        note.className = '';
         note.textContent = 'Applying…';
         try {
             await requestService(action);
@@ -150,11 +160,10 @@ function refreshStatus() {
             configureLAN(data);
             const running = data.state === 'Running';
             const online = running && data.online;
-            const states = {NeedsMachineAuth:'Awaiting device approval',
+            const states = {NeedsLogin:'Registration required', NeedsMachineAuth:'Awaiting device approval',
                 NoState:'Not configured', Unavailable:'Daemon unavailable'};
             const status = get('status');
             status.textContent = running ? (online ? 'Online' : 'Offline') : (states[data.state] || data.state);
-            status.hidden = data.state === 'NeedsLogin';
             status.className = online ? 'online' : 'warning';
             const warnings = Array.isArray(data.warnings) ? data.warnings : [];
             const count = get('warnings');
@@ -178,7 +187,7 @@ function refreshStatus() {
             if (['NeedsLogin', 'NeedsMachineAuth', 'Starting', 'NoState'].includes(data.state)) setTimeout(refreshStatus, 3000);
         }).catch(() => {
             get('register').hidden = get('unregister').hidden = get('warnings').hidden = get('details').hidden = true;
-            get('status').hidden = false;
+            get('login').hidden = true;
             get('status').textContent = 'Status unavailable';
         });
 }
@@ -198,12 +207,10 @@ function refreshStatus() {
     <div class="splitLine"></div>
     <table class="FormTable" width="100%" cellpadding="4" cellspacing="0">
         <tr><th>Connection</th><td>
-            <button type="button" class="action" id="ts-unregister" onclick="unregisterDevice()" hidden>Unregister</button>
+            <input type="button" class="button_gen" id="ts-unregister" value="Unregister" onclick="unregisterDevice()" hidden>
+            <input type="button" class="button_gen" id="ts-register" value="Register" onclick="registerDevice()" hidden>
             <span id="ts-status" role="status">Checking…</span>
-            <span id="ts-register" hidden>
-                <button type="button" class="action" id="ts-join" title="Register this router with Tailscale" onclick="registerDevice()">Registration required</button>
-                <a id="ts-login" target="_blank" rel="noopener noreferrer" hidden>Open sign-in page</a>
-            </span>
+            <a id="ts-login" target="_blank" rel="noopener noreferrer" hidden>Open sign-in page</a>
             <button type="button" class="action" id="ts-warnings" aria-controls="ts-details" aria-expanded="false" hidden
                 onclick="const details = document.getElementById('ts-details'); details.hidden = !details.hidden; this.setAttribute('aria-expanded', !details.hidden)"></button>
             <div id="ts-details" hidden></div>
