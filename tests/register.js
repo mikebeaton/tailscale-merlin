@@ -138,6 +138,22 @@ async function reload(login, routes = []) {
     await completed.ctx.refreshStatus();
     assert(completed.fields['ts-register'].hidden);
     assert.equal(completed.fields['ts-join-note'].textContent, '');
+    assert.equal(completed.fields['ts-ip6'].textContent, '—');
+    completed.data.ip6 = 'fd7a:115c:a1e0::1';
+    for (const [state, text] of [['active', completed.data.ip6], ['inactive', 'Assigned but not active'],
+        ['routerDisabled', 'IPv6 disabled on router'],
+        ['disabled', 'IPv6 disabled on Tailscale interface'], ['unknown', 'Status unavailable']]) {
+        completed.data.ip6State = state;
+        await completed.ctx.refreshStatus();
+        assert.equal(completed.fields['ts-ip6'].textContent, text);
+    }
+    completed.data.mediaBridge = true;
+    completed.data.ip6State = 'routerDisabled';
+    await completed.ctx.refreshStatus();
+    assert.equal(completed.fields['ts-ip6'].textContent, 'IPv6 disabled on router in Media Bridge mode');
+    completed.data.ip6State = 'disabled';
+    await completed.ctx.refreshStatus();
+    assert.equal(completed.fields['ts-ip6'].textContent, 'IPv6 disabled on Tailscale interface');
     for (const login of [null, {url,until:0}, {url:'https://login.tailscale.com.invalid/a/b',until}, {error:'login'}]) {
         const fresh = await reload(login);
         assert.equal(fresh.fields['ts-register'].value, 'Register');

@@ -279,6 +279,10 @@ function refreshStatus() {
             get('unregister').hidden = !running && data.state !== 'Stopped';
             get('version').textContent = data.version || '—';
             get('ip').textContent = data.ip || '—';
+            const ipv6 = {routerDisabled:data.mediaBridge ? 'IPv6 disabled on router in Media Bridge mode' : 'IPv6 disabled on router',
+                disabled:'IPv6 disabled on Tailscale interface',
+                inactive:'Assigned but not active', unknown:'Status unavailable'};
+            get('ip6').textContent = ipv6[data.ip6State] || data.ip6 || '—';
             get('routes').textContent = data.routes.join(', ') || (running ? 'None' : '—');
             if (data.forwardingDisabled && data.forwardingDisabled.length) {
                 get('forwarding').textContent = ' · ' + data.forwardingDisabled.join(' and ') + ' forwarding disabled';
@@ -385,6 +389,7 @@ function refreshStatus() {
             </details>
         </td></tr>
         <tr><th>Tailscale IPv4 address</th><td id="ts-ip">—</td></tr>
+        <tr><th>Tailscale IPv6 address</th><td id="ts-ip6">—</td></tr>
         <tr><th>Advertised routes</th><td><span id="ts-routes">—</span><span id="ts-forwarding" class="warning"></span></td></tr>
         <tr><th>LAN Subnet routing</th><td>
             <label><input type="checkbox" id="ts-advertise" disabled> Advertise LAN <span id="ts-subnet" style="color:inherit"></span></label>

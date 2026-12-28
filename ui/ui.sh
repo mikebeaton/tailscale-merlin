@@ -70,6 +70,9 @@ api() {
     curl -qfs --max-time 2 --unix-socket /var/run/tailscale/tailscaled.sock \
         "http://local-tailscaled.sock/localapi/v0/$1" || echo '{}'
 }
+media_bridge() {
+    [ "$(nvram get sw_mode)" = 3 ] && [ "$(nvram get wlc_psta)" = 1 ]
+}
 lan_subnet() {
     ip -4 route show dev "$(nvram get lan_ifname)" scope link proto kernel |
         awk '$1 ~ /^[0-9.]+\/[0-9]+$/ {net=$1; n++} END {if (n==1) print net}'
@@ -86,10 +89,28 @@ status() {
     routes=$(advertised_routes) || routes='[]'
     v4=$(cat /proc/sys/net/ipv4/ip_forward 2>/dev/null || :)
     v6=$(cat /proc/sys/net/ipv6/conf/all/forwarding 2>/dev/null || :)
+    bridge=false
+    media_bridge && bridge=true
+    # LocalAPI can assign an IPv6 address even when Linux skips installing it.
+    if [ "$(cat /proc/sys/net/ipv6/conf/tailscale0/disable_ipv6 2>/dev/null || :)" = 1 ]; then
+        # The global switch alone doesn't rule out per-interface overrides.
+        if awk '$1 != 1 {exit 1}' /proc/sys/net/ipv6/conf/*/disable_ipv6 2>/dev/null; then
+            tunnel6=routerDisabled
+        else
+            tunnel6=disabled
+        fi
+    elif addresses=$(ip -6 addr show dev tailscale0 scope global 2>/dev/null); then
+        tunnel6=$(printf '%s\n' "$addresses" | awk '$1 == "inet6" && !/tentative|dadfailed/ {sub(/\/.*/, "", $2); print $2}')
+    else
+        tunnel6=unknown
+    fi
     # Escape markup in health messages before serving the JSON as an ASP file.
     api 'status?peers=false' | jq -re --arg subnet "$(lan_subnet)" --arg v4 "$v4" --arg v6 "$v6" \
+        --arg tunnel6 "$tunnel6" --argjson bridge "$bridge" \
         --argjson routes "$routes" --arg routeKey "$(route_key "$routes")" '
         . as $s |
+        ([$s.TailscaleIPs[]? | select(contains(":"))][0]) as $ip6 |
+        ($ip6 != null and ($tunnel6 | split("\n") | index($ip6)) != null) as $active6 |
         {time: now | floor,
          state: ($s.BackendState // "Unavailable"), online: ($s.Self.Online == true),
          version: ($s.Version // "" | split("-")[0]),
@@ -97,6 +118,10 @@ status() {
              select($s.BackendState != "NeedsLogin" or . != "Tailscale is stopped.") |
              gsub("https://login[.]tailscale[.]com/a/[^[:space:]]+"; "[sign-in link]")],
          ip: ([$s.TailscaleIPs[]? | select(contains(":") | not)][0]),
+         ip6: (if $active6 then $ip6 else null end),
+         mediaBridge: $bridge,
+         ip6State: (if $tunnel6 == "routerDisabled" or $tunnel6 == "disabled" or $tunnel6 == "unknown" then $tunnel6
+             elif $active6 then "active" elif $ip6 then "inactive" else null end),
          subnet: $subnet, routes: $routes, routeKey: $routeKey,
          lanAllowed: (if $s.BackendState == "Running" and $s.Self.Online == true and
              $subnet != "" and ($routes | index($subnet) != null) and
@@ -133,7 +158,7 @@ route() {
         map(select(. != $lan and . != "0.0.0.0/0" and . != "::/0")) |
         if $action=="start" then . + [$lan] else . end | join(",")')
     /jffs/scripts/tailscale-merlin cli set --advertise-routes="$routes"
-    if [ "$(nvram get sw_mode)" = 3 ] && [ "$(nvram get wlc_psta)" = 1 ]; then
+    if media_bridge; then
         if [ "$1" = start ]; then
             touch /jffs/tailscale/forward-lan
             if [ "$(cat /proc/sys/net/ipv4/ip_forward)" = 0 ]; then
@@ -161,7 +186,7 @@ logout() {
         exit 1
     fi
     rm -f "$web/tailscale-register.asp"
-    if [ "$(nvram get sw_mode)" = 3 ] && [ "$(nvram get wlc_psta)" = 1 ]; then
+    if media_bridge; then
         release_forwarding
     fi
     status
@@ -225,7 +250,7 @@ setup() {
     esac
     /jffs/scripts/tailscale-merlin cli set "$@" >/dev/null 2>&1 || registration_error prefs
     [ "$(advertised_routes)" = "$routes" ] || registration_error prefs
-    if [ "$routes" = '[]' ] && [ "$(nvram get sw_mode)" = 3 ] && [ "$(nvram get wlc_psta)" = 1 ]; then
+    if [ "$routes" = '[]' ] && media_bridge; then
         release_forwarding
     fi
     flock -u 8

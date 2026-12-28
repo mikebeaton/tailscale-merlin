@@ -41,12 +41,18 @@ export T=$t
 sed -e 's@/jffs/scripts/tailscale-merlin@$T/bin/service@g' \
     -e 's@/var/run/tailscale-merlin@$T/run@g' -e 's@/www/user@$T/web@g' \
     -e 's@/jffs/tailscale/forward-lan@$T/forward-lan@g' -e 's@/proc/sys/net/ipv4/ip_forward@$T/ipv4@g' \
+    -e 's@/proc/sys/net/ipv6/conf/@$T/conf/@g' \
     -e '/^case ${1:-} in/,$d' ui/ui.sh > "$t/test"
 cat >> "$t/test" <<'MOCK'
-nvram() { case $2 in sw_mode) echo 3;; wlc_psta) echo 1;; *) echo br0;; esac; }
+nvram() { case $2 in sw_mode) echo 3;; wlc_psta) echo "${PSTA:-1}";; *) echo br0;; esac; }
 logger() { :; }
 echo 0 > "$T/ipv4"
-ip() { cat "$T/net"; }
+ip() {
+    case $1 in
+        -6) [ -f "$T/tunnel6" ] && cat "$T/tunnel6";;
+        -4) cat "$T/net";;
+    esac
+}
 flock() { :; }
 # Signing in is asynchronous. Complete it only after a validated link appears.
 interactive_login() {
@@ -107,6 +113,28 @@ jq -e '.lanAllowed == true' "$web/tailscale-merlin.asp" >/dev/null
 echo '{"AdvertiseRoutes":null}' > "$T/prefs"
 status
 jq -e '.lanAllowed == null' "$web/tailscale-merlin.asp" >/dev/null
+# Assigned addresses are not evidence that the tunnel can use IPv6.
+echo '{"BackendState":"Running","TailscaleIPs":["100.64.0.1","fd7a:115c:a1e0::1"]}' > "$T/health"
+mkdir -p "$T/conf/all" "$T/conf/tailscale0" "$T/conf/br0"
+for dir in "$T"/conf/*; do echo 1 > "$dir/disable_ipv6"; done
+status
+jq -e '.mediaBridge == true and .ip6 == null and .ip6State == "routerDisabled"' "$web/tailscale-merlin.asp" >/dev/null
+(PSTA=0; status)
+jq -e '.mediaBridge == false and .ip6 == null and .ip6State == "routerDisabled"' "$web/tailscale-merlin.asp" >/dev/null
+# The global switch can still read 1 when another interface has IPv6 enabled.
+echo 0 > "$T/conf/br0/disable_ipv6"
+status
+jq -e '.ip == "100.64.0.1" and .ip6 == null and .ip6State == "disabled"' "$web/tailscale-merlin.asp" >/dev/null
+echo 0 > "$T/conf/tailscale0/disable_ipv6"
+status
+jq -e '.ip6State == "unknown"' "$web/tailscale-merlin.asp" >/dev/null
+echo '    inet6 fd7a:115c:a1e0::10/128 scope global' > "$T/tunnel6"
+echo '    inet6 fd7a:115c:a1e0::1/128 scope global tentative' >> "$T/tunnel6"
+status
+jq -e '.ip6 == null and .ip6State == "inactive"' "$web/tailscale-merlin.asp" >/dev/null
+echo '    inet6 fd7a:115c:a1e0::1/128 scope global' >> "$T/tunnel6"
+status
+jq -e '.ip6 == "fd7a:115c:a1e0::1" and .ip6State == "active"' "$web/tailscale-merlin.asp" >/dev/null
 # Text is preserved as JSON but cannot be interpreted as Merlin markup.
 echo '{"BackendState":"Running","Health":["First warning","<%test%> https://login.tailscale.com/a/test-only"]}' > "$T/health"
 status
