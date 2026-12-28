@@ -48,7 +48,7 @@ JS
     fi
     flock -u 8
     cru a TailscaleStatus "* * * * * $dir/ui.sh status"
-    echo "Advanced Settings > Tailscale (/$am_webui_page)"
+    echo "Merlin menu: Advanced Settings > Tailscale (/$am_webui_page)"
 }
 
 # Only publish the fields the page displays. Never serve raw LocalAPI output.
@@ -67,9 +67,10 @@ status() {
         .[0] as $s | .[1] as $p | ($p.AdvertiseRoutes // []) as $routes |
         {time: now | floor,
          state: ($s.BackendState // "Unavailable"), online: ($s.Self.Online == true),
-         version: ($s.Version // "" | split("-")[0]), warnings: ($s.Health | length),
+         version: ($s.Version // "" | split("-")[0]),
+         warnings: ([$s.Health[]? | select($s.BackendState != "NeedsLogin" or . != "Tailscale is stopped.")] | length),
          ip: ([$s.TailscaleIPs[]? | select(contains(":") | not)][0]),
-         subnet: $subnet, routes: $routes, management: ($p.RunWebClient == true),
+         subnet: $subnet, routes: $routes,
          forwardingDisabled: [
              if $v4 == "0" and any($routes[]; contains(":") | not) then "IPv4" else empty end,
              if $v6 == "0" and any($routes[]; contains(":")) then "IPv6" else empty end
@@ -110,68 +111,68 @@ route() {
     status
 }
 
-# Only offer sign-in while the administrator is running the installer.
+# The installer waits only for LocalAPI. Signing in is a separate Merlin action.
+ready() {
+    i=0
+    while [ "$i" -lt 20 ]; do
+        state=$(api 'status?peers=false' | jq -r '.BackendState // ""')
+        case $state in
+            NeedsLogin|Running|Starting|Stopped|NeedsMachineAuth) status; return;;
+        esac
+        sleep 1
+        i=$((i+1))
+    done
+    echo 'Tailscale did not start. Check /var/run/tailscale-merlin/daemon.log.' >&2
+    exit 1
+}
+
+# Run in the background, not in the installer or Merlin's event handler.
 setup() {
     service=/jffs/scripts/tailscale-merlin
     link=$web/tailscale-register.asp
     run=/var/run/tailscale-merlin
+    umask 077
     exec 7>"$run/setup.lock"
-    flock -n 7 || { echo 'Registration already in progress' >&2; exit 1; }
+    flock -n 7 || exit 0
     rm -f "$link"
-    i=0
-    while [ "$i" -lt 20 ]; do
-        i=$((i+1))
-        state=$(api 'status?peers=false' | jq -r '.BackendState // ""')
-        case $state in
-            NeedsLogin) break;;
-            Running|Starting|Stopped|NeedsMachineAuth) status; return;;
-        esac
-        sleep 1
-    done
-    [ "$state" = NeedsLogin ] || { echo 'Tailscale did not start' >&2; exit 1; }
-
-    # The CLI also prints the login URL. Do not send it to a terminal or log.
-    "$service" cli up --accept-dns=false --timeout=10m >/dev/null 2>&1 &
+    api 'status?peers=false' | jq -e '.BackendState=="NeedsLogin"' >/dev/null || { status; return; }
+    deadline=$(($(date +%s) + 600))
+    # Never log the sign-in URL. Serve it only on the authenticated Merlin page.
+    "$service" cli up --accept-dns=false --timeout=10m 7>&- >/dev/null 2>&1 &
     up=$!
     trap 'rm -f "$link" "$run/login.new"; kill "$up" 2>/dev/null || :' EXIT
     trap 'exit 1' HUP INT TERM
-    umask 077
-    i=0
-    while [ "$i" -lt 30 ]; do
-        i=$((i+1))
-        if api 'status?peers=false' | jq -ce '
-            select(.BackendState=="NeedsLogin") | .AuthURL // "" |
-            select(test("^https://login[.]tailscale[.]com/a/[a-zA-Z0-9_-]+\\z")) |
-            {url: ., until: ((now|floor)+600)}' > "$run/login.new"; then
+    while kill -0 "$up" 2>/dev/null; do
+        reply=$(api 'status?peers=false')
+        state=$(printf '%s' "$reply" | jq -r '.BackendState')
+        if [ "$state" = NeedsLogin ]; then
+            if printf '%s' "$reply" | jq -ce --argjson deadline "$deadline" '
+                .AuthURL // "" | select(test("^https://login[.]tailscale[.]com/a/[a-zA-Z0-9_-]+\\z")) |
+                {url: ., until: $deadline}' > "$run/login.new"; then
+                mv "$run/login.new" "$link"
+            fi
+        else
+            rm -f "$link"
             status
-            mv "$run/login.new" "$link"
-            echo 'In Merlin, open Advanced Settings > Tailscale > Register this device within 10 minutes.'
-            break
         fi
-        kill -0 "$up" 2>/dev/null || break
-        sleep 1
+        sleep 2
     done
-    if [ ! -s "$link" ] && kill -0 "$up" 2>/dev/null; then
-        echo 'No Tailscale registration link received. Check connectivity and rerun install.sh.' >&2
-        exit 1
-    fi
     result=0
     wait "$up" || result=$?
     trap - EXIT HUP INT TERM
     rm -f "$link" "$run/login.new"
-    if [ "$result" != 0 ]; then
-        status
-        echo 'Tailscale sign-in failed or timed out. Rerun install.sh to try again.' >&2
-        exit 1
+    if [ "$result" = 0 ]; then
+        "$service" cli set --auto-update=false || logger -t TailscaleUpdate 'Could not disable built-in updates after registration'
     fi
-    "$service" cli set --auto-update=false --webclient
     status
+    return "$result"
 }
 
 case ${1:-} in
     route) route "$2" "$3";;
     setup) setup;;
+    ready) ready;;
     boot) register; status;;
     status) status;;
-    *) echo "Usage: $0 boot|setup|status|route start/stop event" >&2; exit 1;;
+    *) echo "Usage: $0 boot|ready|setup|status|route start/stop event" >&2; exit 1;;
 esac

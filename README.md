@@ -4,14 +4,21 @@ Connect your router to Tailscale and, optionally, reach other devices on your ho
 
 ## Install
 
-1. In Merlin, go to **Administration → System**. Enable **SSH** (LAN only) and **JFFS custom scripts and configs**. SSH public-key authentication is recommended but not required. Connect an ext4 USB volume labelled `TAILSCALE` with at least 256 MiB free and leave it connected. Don’t share the volume root or `.tailscale` for writing: the programs run as root. Merlin can share ordinary top-level folders automatically over SMB.
-2. SSH into the router and run the [latest stable installer](https://github.com/mikebeaton/tailscale-merlin/releases/latest):
+**The USB drive must stay connected permanently.** The official Tailscale programs take about 70 MiB, more than the RT-AX86U’s entire writable internal partition (47 MiB). They run directly from the drive, not just during installation.
+
+1. Connect a trusted **ext4** USB volume with at least **256 MiB free**. Any volume name is fine. The installer creates a `.tailscale` directory and doesn’t format the drive. Don’t share the volume root or `.tailscale` for writing: the programs run as root. Merlin can automatically share ordinary top-level folders over SMB.
+2. In Merlin, go to **Administration → System**. Enable **SSH** (LAN only) and **JFFS custom scripts and configs**. SSH public-key authentication is recommended but not required.
+3. SSH into the router and run the [latest stable installer](https://github.com/mikebeaton/tailscale-merlin/releases/latest):
 
    ```sh
    curl -fsSL https://github.com/mikebeaton/tailscale-merlin/releases/latest/download/install.sh | sh
    ```
 
-3. Leave SSH open. Refresh Merlin, go to **Advanced Settings → Tailscale** and click **Register this device**. Sign in to Tailscale within ten minutes. If the installer times out, rerun it. Use a trusted connection to Merlin: the registration link authorises this router.
+4. Enter the number of the volume to use. The installer remembers your choice for future updates. Once installation finishes, you can close SSH.
+
+## Register the router
+
+Refresh Merlin and open **Advanced Settings → Tailscale**. Click **Register this device** and sign in to Tailscale in the new tab. If the tab doesn’t open, click **Open sign-in page**. Use a trusted connection to Merlin: the link authorises this router. If it expires, click **Register this device** again.
 
 The router now has its own Tailscale address. Registration doesn’t advertise any subnets.
 
@@ -21,9 +28,9 @@ In **Advanced Settings → Tailscale**, tick **Advertise LAN** beside the subnet
 
 Untick the box and click **Apply** to withdraw that subnet. This preserves other advertised routes. The checkbox is available when Merlin can identify a single directly connected IPv4 LAN subnet. In Media Bridge mode, advertising the LAN also enables system-wide IPv4 forwarding.
 
-## Status and management
+## Status
 
-The Merlin page shows the latest status snapshot, updated once a minute. An amber warning beside the routes means forwarding is disabled for that protocol. **Device Management** opens Tailscale’s own management page over your tailnet. There’s no separate LAN login server.
+The Merlin page shows the latest status snapshot, updated once a minute. An amber warning beside the routes means forwarding is disabled for that protocol. Use **Tailscale Admin** to manage devices and approve routes. The installer doesn’t enable a separate Tailscale web server.
 
 ## Updates
 
@@ -43,7 +50,7 @@ for hook in services-start post-mount unmount services-stop service-event-end; d
 done
 ```
 
-Remove the router from [Machines](https://login.tailscale.com/admin/machines). Delete `/jffs/scripts/tailscale-merlin`, `/jffs/addons/tailscale-merlin`, `/jffs/tailscale` (including the device keys) and `/tmp/mnt/TAILSCALE/.tailscale`. Reboot to clear the menu and restore Merlin’s normal forwarding settings.
+Remove the router from [Machines](https://login.tailscale.com/admin/machines). Delete `/jffs/scripts/tailscale-merlin`, `/jffs/addons/tailscale-merlin`, `/jffs/tailscale` (including the device keys) and the `.tailscale` directory on the selected USB volume. Reboot to clear the menu and restore Merlin’s normal forwarding settings.
 
 ## Test builds
 

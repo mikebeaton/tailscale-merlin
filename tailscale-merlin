@@ -4,8 +4,6 @@
 set -eu
 umask 077
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
-usb=/tmp/mnt/TAILSCALE
-base=$usb/.tailscale
 state=/jffs/tailscale
 run=/var/run/tailscale-merlin
 self=/jffs/scripts/tailscale-merlin
@@ -13,9 +11,63 @@ job=TailscaleUpdate
 
 log() { logger -t "$job" "$*"; echo "$*" >&2; }
 fail() { log "$*"; exit 1; }
-mounted() { awk -v p="$1" -v fs="$2" '$2==p && $3~fs && $4~/^rw,/ {ok=1} END {exit !ok}' /proc/mounts; }
-manifest() { echo "$1"; openssl dgst -sha256 -r "$base/$1/tailscale" "$base/$1/tailscaled"; }
-space() { df -Pk "$usb" | awk 'NR==2 && $4>=262144 {ok=1} END {exit !ok}' || fail 'Need 256 MiB free on USB'; }
+# Merlin mounts USB partitions under /tmp/mnt. Keep the filesystem UUID,
+# not the label, device number or mount path, all of which can change.
+volumes() { awk '$1 ~ /^\/dev\/sd[a-z]+[0-9]*$/ && $2 ~ /^\/tmp\/mnt\/[^\/]+$/ {print $1,$2,$3,$4}' /proc/mounts; }
+volume_id() {
+    [ "$3" = ext4 ] || return 1
+    case ,$4, in *,noexec,*|*,ro,*) return 1;; *,rw,*) ;; *) return 1;; esac
+    blkid "$1" | sed -n 's/.* UUID="\([a-fA-F0-9-]*\)".*/\1/p'
+}
+mount_path() { printf '%s\n' "$1" | sed 's/\\040/ /g'; }
+free_kb() { df -Pk "$1" | awk 'NR==2 {print $4+0}'; }
+choose_usb() {
+    echo 'Keep this USB drive connected permanently. The official Tailscale binaries'
+    echo 'are too large for internal storage on routers such as the RT-AX86U.'
+    echo 'Choose a trusted ext4 volume with at least 256 MiB free. Nothing will be formatted.'
+    echo 'Do not share the volume root or .tailscale for writing: the programs run as root.'
+    volumes > "$run/volumes"
+    set --
+    while read -r dev path fs opts; do
+        path=$(mount_path "$path")
+        id=$(volume_id "$dev" "$path" "$fs" "$opts") || id=
+        name="$path ($dev, $fs)"
+        if [ -z "$id" ]; then echo "  - $name: needs writable, executable ext4 with a UUID"; continue; fi
+        kb=$(free_kb "$path")
+        if [ "${kb:-0}" -lt 262144 ]; then echo "  - $name: insufficient space"; continue; fi
+        if [ -e "$path/.tailscale" ] || [ -L "$path/.tailscale" ]; then echo "  - $name: .tailscale already exists"; continue; fi
+        set -- "$@" "$id"
+        echo "  $#. $name: $((kb / 1024)) MiB free"
+    done < "$run/volumes"
+    [ "$#" -gt 0 ] || fail 'No suitable USB volume. Connect a writable ext4 drive and retry.'
+    # stdin may be the installer itself (curl | sh).
+    printf 'Volume number (Enter to cancel): '
+    IFS= read -r choice </dev/tty || fail 'Run in an interactive SSH session'
+    i=0
+    for id do
+        i=$((i+1))
+        if [ "$choice" = "$i" ]; then uuid=$id; return; fi
+    done
+    fail 'Installation cancelled. No volume selected.'
+}
+find_usb() {
+    usb=
+    [ -n "$uuid" ] || return 1
+    volumes > "$run/volumes"
+    while read -r dev path fs opts; do
+        [ "$(volume_id "$dev" "$path" "$fs" "$opts")" = "$uuid" ] || continue
+        [ -z "$usb" ] || fail 'Multiple USB volumes with the same UUID'
+        usb=$(mount_path "$path")
+    done < "$run/volumes"
+    [ -d "$usb" ] || return 1
+    base=$usb/.tailscale
+}
+manifest() {
+    echo "$1 $uuid"
+    # Use relative names so a different mount point does not change the manifest.
+    (cd "$base" && openssl dgst -sha256 -r "$1/tailscale" "$1/tailscaled")
+}
+space() { [ "$(free_kb "$usb")" -ge 262144 ] || fail 'Need 256 MiB free on USB'; }
 
 # Only signal the expected process, even if a stale PID has been reused.
 running() {
@@ -73,18 +125,23 @@ install() {
     space
     pkg=tailscale_1.106.6_arm64
     sha=76acc25127c51ea02241030e996e986144d8b9e1097140bba84bd37853ed0c28
+    printf 'Installing on %s...\n' "$usb"
     mkdir "$base"
     trap 'rm -rf "$base/a"; rm -f "$base/install.tgz"; rmdir "$base"' EXIT
     mkdir "$base/a"
     file=$base/install.tgz
-    curl -fsS --max-time 180 "https://pkgs.tailscale.com/stable/$pkg.tgz" -o "$file"
+    echo "Downloading $pkg.tgz from pkgs.tailscale.com to USB..."
+    curl -fS --progress-bar --max-time 180 "https://pkgs.tailscale.com/stable/$pkg.tgz" -o "$file"
+    echo 'Verifying the download (SHA-256)...'
     sum=$(openssl dgst -sha256 -r "$file")
     [ "${sum%% *}" = "$sha" ] || fail 'Archive checksum mismatch'
     for name in tailscale tailscaled; do
+        echo "Extracting $name to USB..."
         tar -xzOf "$file" "$pkg/$name" > "$base/a/$name"
         chmod 700 "$base/a/$name"
     done
     rm "$file"
+    echo 'Saving checksums and flushing writes to USB...'
     manifest a > "$state/current.new"
     sync
     mv "$state/current.new" "$state/current"
@@ -124,6 +181,9 @@ update() {
 case ${0##*/} in
     service-event-end)
         case ${1:-}:${2:-} in
+            start:tailscaleregister)
+                nohup /jffs/addons/tailscale-merlin/ui.sh setup </dev/null >/dev/null 2>&1 &
+                ;;
             start:tailscalelan_*|stop:tailscalelan_*) exec /jffs/addons/tailscale-merlin/ui.sh route "$1" "$2";;
         esac
         exit 0;;
@@ -143,31 +203,52 @@ case ${1:-} in
                 "$ui" boot
             fi
         fi
-        mounted "$usb" '^ext4$' || exit 0
-        set -- start;;
-    mount|unmount) [ "${2:-}" = "$usb" ] || exit 0
-        if [ "$1" = mount ]; then set -- start; else set -- stop; fi;;
-    start|stop|install|cli|update) ;;
+        ;;
+    start|stop|mount|unmount|install|cli|update|check) ;;
     *) fail "Usage: $self install|start|stop|cli ...|update";;
 esac
 mkdir -p "$run"
 exec 9>"$run/lock"
 if [ "$1" = update ]; then flock -n 9 || fail 'Service busy'; else flock -x 9; fi
-if [ "$1" = stop ]; then stop; exit 0; fi
-mounted /jffs '^(jffs2|ubifs)$' || fail 'JFFS not mounted'
-mounted "$usb" '^ext4$' || fail 'TAILSCALE ext4 volume not mounted'
-[ ! -L "$base" ] || fail 'Unexpected link on USB'
-mkdir -p "$state"
+grep -Eq ' /jffs (jffs2|ubifs) rw,' /proc/mounts || fail 'JFFS not mounted'
 if [ "$1" = install ]; then
     [ "$(uname -m)" = aarch64 ] || fail 'ARM64 required'
     [ ! -e "$state/current" ] || fail 'Already installed'
-    install; exit 0
+    choose_usb
+else
+    read -r slot uuid < "$state/current"
 fi
-read -r slot < "$state/current"
+legacy=false
+if [ -z "$uuid" ]; then
+    legacy=true
+    # Earlier installations always used this mount point and absolute checksums.
+    uuid=$(volumes | while read -r dev path fs opts; do
+        if [ "$path" = /tmp/mnt/TAILSCALE ]; then volume_id "$dev" "$path" "$fs" "$opts"; fi
+    done)
+fi
+if ! find_usb; then
+    case $1 in boot|mount|unmount) exit 0;; esac
+    fail 'Selected ext4 USB volume not mounted or not writable'
+fi
+case $1 in
+    boot) set -- start;;
+    mount|unmount) [ "${2:-}" = "$usb" ] || exit 0
+        if [ "$1" = mount ]; then set -- start; else set -- stop; fi;;
+    install) mkdir -p "$state"; install; exit 0;;
+esac
+if [ "$1" = stop ]; then stop; exit 0; fi
+[ ! -L "$base" ] || fail 'Unexpected link on USB'
 case "$slot" in a|b) active=$base/$slot;; *) fail 'Invalid slot';; esac
+if $legacy; then
+    previous=$(echo "$slot"; openssl dgst -sha256 -r "$active/tailscale" "$active/tailscaled")
+    [ "$previous" = "$(cat "$state/current")" ] || fail 'USB binary checksum mismatch'
+    manifest "$slot" > "$state/current.new"
+    mv "$state/current.new" "$state/current"
+fi
 actual=$(manifest "$slot")
 [ "$actual" = "$(cat "$state/current")" ] || fail 'USB binary checksum mismatch'
 case "$1" in
+    check) echo "Using existing Tailscale installation on $usb. Keep this drive connected permanently.";;
     start) start "$active";;
     update) update;;
     cli) shift; exec 9>&-; exec "$active/tailscale" "$@";;

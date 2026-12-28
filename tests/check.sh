@@ -44,19 +44,22 @@ flock() { :; }
 api() {
     case $1 in
         prefs) cat "$T/prefs";;
-        *) printf '{"BackendState":"%s","AuthURL":"https://login.tailscale.com/a/test-only","Self":{"Online":true}}\n' "$(cat "$T/state")";;
+        *) printf '{"BackendState":"%s","AuthURL":"https://login.tailscale.com/a/test-only","Self":{"Online":true},"Health":["Tailscale is stopped."]}\n' "$(cat "$T/state")";;
     esac
 }
-echo '{"RunWebClient":true,"AdvertiseRoutes":null,"secret":"private"}' > "$T/prefs"
+echo '{"AdvertiseRoutes":null,"secret":"private"}' > "$T/prefs"
 : > "$T/net"
 echo NeedsLogin > "$T/state"
+ready
+[ ! -e "$T/calls" ] && [ ! -e "$web/tailscale-register.asp" ] || exit 1
+jq -e '.state == "NeedsLogin" and .warnings == 0' "$web/tailscale-merlin.asp" >/dev/null
 setup
 jq -e '.url == "https://login.tailscale.com/a/test-only" and .until > now' "$T/link" >/dev/null
 [ ! -e "$web/tailscale-register.asp" ]
-jq -e '.state == "Running" and .management and .routes == [] and .subnet == ""' "$web/tailscale-merlin.asp" >/dev/null
+jq -e '.state == "Running" and .routes == [] and .subnet == ""' "$web/tailscale-merlin.asp" >/dev/null
 if grep -Eq 'test-only|private' "$web/tailscale-merlin.asp"; then exit 1; fi
 grep -Fxq 'cli up --accept-dns=false --timeout=10m' "$T/calls"
-grep -Fxq 'cli set --auto-update=false --webclient' "$T/calls"
+grep -Fxq 'cli set --auto-update=false' "$T/calls"
 setup
 [ "$(wc -l < "$T/calls")" -eq 2 ]
 echo '192.168.4.0/23 src 192.168.4.22' > "$T/net"
@@ -71,3 +74,46 @@ grep -Fxq 'cli set --advertise-routes=' "$T/calls"
 if (route start tailscalelan_10_0_0_0_8); then exit 1; fi
 MOCK
 sh "$t/test"
+
+# Drive selection: mimic Merlin's mount table and terminal input. Only eligible
+# volumes get numbers; a new label or device number must not break startup.
+sed -n '/^volumes()/,/^manifest()/p' tailscale-merlin | sed '$d' | sed \
+    -e 's@/proc/mounts@"$T/mounts"@g' -e 's@/dev/tty@"$T/choice"@g' > "$t/usb"
+cat >> "$t/usb" <<'MOCK'
+run=$T/run
+fail() { echo "$*" >&2; exit 1; }
+blkid() {
+    case $1 in
+        /dev/sda6) echo 'device: UUID="cccc"';;
+        /dev/sdb1) echo 'device: UUID="bbbb"';;
+        *) echo 'device: UUID="aaaa"';;
+    esac
+}
+mount_path() { printf '%s/%s\n' "$T" "${1##*/}" | sed 's/\\040/ /g'; }
+free_kb() { case $1 in */Small) echo 100;; *) echo 300000;; esac; }
+mkdir "$T/My Drive" "$T/Other" "$T/Renamed"
+cat > "$T/mounts" <<'MOUNTS'
+/dev/sda1 /tmp/mnt/Flash vfat rw,relatime
+/dev/sda2 /tmp/mnt/Windows tntfs rw,relatime
+/dev/sda3 /tmp/mnt/Old ext3 rw,relatime
+/dev/sda4 /tmp/mnt/RO ext4 ro,relatime
+/dev/sda5 /tmp/mnt/Noexec ext4 rw,noexec
+/dev/sda6 /tmp/mnt/Small ext4 rw,relatime
+/dev/sda7 /tmp/mnt/My\040Drive ext4 rw,relatime
+/dev/sdb1 /tmp/mnt/Other ext4 rw,relatime
+MOUNTS
+echo 2 > "$T/choice"
+choose_usb > "$T/list"
+find_usb
+[ "$usb" = "$T/Other" ]
+echo 1 > "$T/choice"
+choose_usb > "$T/list"
+find_usb
+[ "$usb" = "$T/My Drive" ]
+echo '/dev/sdc1 /tmp/mnt/Renamed ext4 rw,relatime' > "$T/mounts"
+find_usb
+[ "$usb" = "$T/Renamed" ]
+echo '/dev/sdb1 /tmp/mnt/Renamed ext4 rw,relatime' > "$T/mounts"
+if find_usb; then exit 1; fi
+MOCK
+sh "$t/usb"

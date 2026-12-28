@@ -23,6 +23,8 @@
 #ts .links {margin:14px 5px 0; padding-left:20px; list-style:disc; line-height:2.2}
 #ts .links a {display:inline-block; min-width:150px; font:inherit; font-weight:bolder; color:#fff; text-decoration:underline}
 #ts .links a:not([href]) {cursor:default; text-decoration:none; color:#bfcacc}
+#ts .links [hidden] {display:none}
+#ts #ts-join {min-width:162px; margin-right:8px}
 #ts #ts-apply {margin-left:12px; min-width:80px}
 #ts #ts-route-note {margin-top:5px; line-height:1.4}
 #ts .credit {margin:16px 5px 0; text-align:right; font-size:12px; color:#bfcacc}
@@ -35,6 +37,50 @@ function showTailscale() {
     document.form.current_page.value = document.form.next_page.value = location.pathname.slice(1);
     show_menu();
     refreshStatus();
+}
+async function requestService(action) {
+    const response = await fetch('/applyapp.cgi', {method:'POST',
+        body: new URLSearchParams({action_mode:'apply', rc_service:action})});
+    if ((await response.json()).run_service !== action) throw Error('Event rejected');
+}
+async function registerDevice() {
+    const button = document.getElementById('ts-join');
+    const note = document.getElementById('ts-join-note');
+    const link = document.getElementById('ts-login');
+    // Open a tab on the click, before waiting for Merlin, to avoid popup blocking.
+    const tab = window.open('about:blank', '_blank');
+    if (tab) {
+        tab.opener = null;
+        tab.document.title = 'Tailscale';
+        tab.document.body.textContent = 'Requesting a sign-in link from Tailscale…';
+    }
+    button.disabled = true;
+    note.textContent = 'Requesting a sign-in link…';
+    try {
+        await requestService('start_tailscaleregister');
+        for (let i = 0; i < 30; ++i) {
+            await new Promise(resolve => setTimeout(resolve, 1000));
+            const response = await fetch('/user/tailscale-register.asp', {cache:'no-store'});
+            const login = await response.json().catch(() => null);
+            if (!login || !(login.until * 1000 > Date.now()) ||
+                !/^https:\/\/login\.tailscale\.com\/a\/[a-zA-Z0-9_-]+$/.test(login.url)) continue;
+            link.href = login.url;
+            link.hidden = false;
+            note.textContent = 'Complete sign-in within ten minutes.';
+            if (tab && !tab.closed) tab.location.replace(login.url);
+            setTimeout(() => {
+                if (link.href === login.url) {
+                    link.removeAttribute('href');
+                    link.hidden = true;
+                    note.textContent = 'Link expired. Click Register this device to try again.';
+                }
+            }, login.until * 1000 - Date.now());
+            return;
+        }
+    } catch (error) { /* The user can retry without reinstalling. */ }
+    finally { button.disabled = false; }
+    if (tab && !tab.closed) tab.close();
+    note.textContent = 'Could not get a sign-in link. Check your connection and try again.';
 }
 function configureLAN(data) {
     const box = document.getElementById('ts-advertise');
@@ -56,9 +102,7 @@ function configureLAN(data) {
         box.disabled = button.disabled = true;
         note.textContent = 'Applying…';
         try {
-            const response = await fetch('/applyapp.cgi', {method:'POST',
-                body: new URLSearchParams({action_mode:'apply', rc_service:action})});
-            if ((await response.json()).run_service !== action) throw Error('Event rejected');
+            await requestService(action);
             for (let i = 0; i < 12; ++i) {
                 await new Promise(resolve => setTimeout(resolve, 1000));
                 const result = await fetch('/user/tailscale-merlin.asp', {cache:'no-store'});
@@ -70,10 +114,6 @@ function configureLAN(data) {
 }
 function refreshStatus() {
     const get = id => document.getElementById('ts-' + id);
-    get('register').hidden = true;
-    get('join').removeAttribute('href');
-    get('device-management').removeAttribute('href');
-    get('management-note').textContent = 'Management unavailable.';
     get('forwarding').textContent = '';
     fetch('/user/tailscale-merlin.asp', {cache: 'no-store'})
         .then(response => response.json()).then(data => {
@@ -95,23 +135,12 @@ function refreshStatus() {
             if (data.forwardingDisabled && data.forwardingDisabled.length) {
                 get('forwarding').textContent = ' · ' + data.forwardingDisabled.join(' and ') + ' forwarding disabled';
             }
-            if (data.state === 'NeedsLogin') {
-                get('register').hidden = false;
-                get('join-note').textContent = 'Run install.sh to start registration.';
-                setTimeout(refreshStatus, 5000);
-                return fetch('/user/tailscale-register.asp', {cache: 'no-store'})
-                    .then(response => response.json()).then(link => {
-                        if (link.until * 1000 > Date.now() && /^https:\/\/login\.tailscale\.com\/a\/[a-zA-Z0-9_-]+$/.test(link.url)) {
-                            get('join').href = link.url;
-                            get('join-note').textContent = 'Sign in to add this router to your tailnet.';
-                        }
-                    }).catch(() => {}); // No installation in progress.
+            get('register').hidden = data.state !== 'NeedsLogin';
+            if (get('register').hidden) {
+                get('login').removeAttribute('href');
+                get('login').hidden = true;
             }
-            if (['NeedsMachineAuth', 'Starting', 'NoState'].includes(data.state)) setTimeout(refreshStatus, 5000);
-            if (running && data.management && /^100\.\d+\.\d+\.\d+$/.test(data.ip)) {
-                get('device-management').href = 'http://' + data.ip + ':5252/';
-                get('management-note').textContent = 'Requires a Tailscale connection.';
-            }
+            if (['NeedsLogin', 'NeedsMachineAuth', 'Starting', 'NoState'].includes(data.state)) setTimeout(refreshStatus, 3000);
         }).catch(() => { get('status').textContent = 'Status unavailable'; });
 }
 </script>
@@ -140,8 +169,11 @@ function refreshStatus() {
         <tr><th>Version</th><td id="ts-version">—</td></tr>
     </table>
     <ul class="formfontdesc links">
-        <li id="ts-register" hidden><a id="ts-join" target="_blank" rel="noopener noreferrer">Register this device</a> <span id="ts-join-note"></span></li>
-        <li><a id="ts-device-management" target="_blank" rel="noopener noreferrer">Device Management</a> <span id="ts-management-note">Management unavailable.</span></li>
+        <li id="ts-register" hidden>
+            <input id="ts-join" type="button" class="button_gen" value="Register this device" onclick="registerDevice()">
+            <a id="ts-login" target="_blank" rel="noopener noreferrer" hidden>Open sign-in page</a>
+            <span id="ts-join-note" role="status">Sign in to add this router to your tailnet.</span>
+        </li>
         <li><a href="https://login.tailscale.com/admin/machines" target="_blank" rel="noopener noreferrer">Tailscale Admin</a> Manage devices and approve routes.</li>
     </ul>
     <div class="credit">Tailscale installation by <a href="https://github.com/mikebeaton/tailscale-merlin" target="_blank" rel="noopener noreferrer">tailscale-merlin</a></div>

@@ -24,6 +24,7 @@ for file in tailscale-merlin ui/ui.sh ui/Tailscale.asp; do
 done
 cat <<'INSTALL'
 # Check for conflicts before touching the existing installation.
+echo 'Checking Merlin, USB storage and startup scripts...'
 scripts=/jffs/scripts
 service=$scripts/tailscale-merlin
 addon=/jffs/addons/tailscale-merlin
@@ -32,7 +33,6 @@ fail() { echo "$*" >&2; exit 1; }
 [ "$(uname -m)" = aarch64 ] || fail 'ARM64 required'
 [ "$(nvram get jffs2_scripts)" = 1 ] || fail 'Enable JFFS custom scripts first'
 grep -Eq ' /jffs (jffs2|ubifs) rw,' /proc/mounts || fail 'JFFS not writable'
-grep -q ' /tmp/mnt/TAILSCALE ext4 rw,' /proc/mounts || fail 'Mount the TAILSCALE ext4 volume first'
 nvram get rc_support | grep -qw am_addons || fail 'Merlin add-on pages not supported'
 for hook in $hooks; do
     path=$scripts/$hook
@@ -47,6 +47,8 @@ fi
 if [ ! -f /jffs/tailscale/current ]; then
     if pidof tailscaled >/dev/null; then fail 'Another tailscaled is running'; fi
     sh tailscale-merlin install
+else
+    sh tailscale-merlin check
 fi
 # The previous installer could start a separate LAN login server. Stop it
 # with its own service script before replacing it, if present.
@@ -61,6 +63,7 @@ put() {
     chmod "$3" "$2.new"
     mv -f "$2.new" "$2"
 }
+echo 'Installing the service scripts and Merlin menu...'
 mkdir -p "$scripts"
 put tailscale-merlin "$service" 700
 for hook in $hooks; do
@@ -70,8 +73,10 @@ mkdir -p "$addon"
 put ui/Tailscale.asp "$addon/Tailscale.asp" 644
 put ui/ui.sh "$addon/ui.sh" 700
 cd /
+echo 'Starting Tailscale and checking its status...'
 "$service" boot
-"$addon/ui.sh" setup
-echo 'Open Advanced Settings > Tailscale in Merlin.'
+"$addon/ui.sh" ready
+echo 'Installation complete. You can close this SSH session.'
+echo 'Refresh Merlin and open Advanced Settings > Tailscale to register this device or check its status.'
 } </dev/null
 INSTALL
