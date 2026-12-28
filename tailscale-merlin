@@ -1,0 +1,192 @@
+#!/bin/sh
+# Asuswrt-Merlin, ARM64. Install as /jffs/scripts/tailscale-merlin.
+LAN_WEB_UI=false  # LAN status/login server; use only on trusted networks.
+
+set -eu
+umask 077
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+usb=/tmp/mnt/TAILSCALE
+base=$usb/.tailscale
+state=/jffs/tailscale
+run=/var/run/tailscale-merlin
+self=/jffs/scripts/tailscale-merlin
+job=TailscaleUpdate
+
+log() { logger -t "$job" "$*"; echo "$*" >&2; }
+fail() { log "$*"; exit 1; }
+mounted() { awk -v p="$1" -v fs="$2" '$2==p && $3~fs && $4~/^rw,/ {ok=1} END {exit !ok}' /proc/mounts; }
+manifest() { echo "$1"; openssl dgst -sha256 -r "$base/$1/tailscale" "$base/$1/tailscaled"; }
+space() { df -Pk "$usb" | awk 'NR==2 && $4>=262144 {ok=1} END {exit !ok}' || fail 'Need 256 MiB free on USB'; }
+
+# Only signal the expected process, even if a stale PID has been reused.
+running() {
+    [ -s "$run/$1" ] || return 1
+    pid=$(cat "$run/$1")
+    case $(readlink "/proc/$pid/exe") in
+        "$base"/[ab]/tailscaled) [ "$1" = pid ];;
+        "$base"/[ab]/tailscale) [ "$1" = lan-web.pid ] &&
+            [ "$(tr '\000' '\n' < "/proc/$pid/cmdline" | sed -n '2p')" = web ];;
+        *) return 1;;
+    esac
+}
+stop() {
+    for file in lan-web.pid pid; do
+        if running "$file"; then
+            kill "$pid"
+            n=0
+            while running "$file"; do
+                n=$((n+1)); [ "$n" -lt 20 ] || fail "Failed to stop $file"
+                sleep 1
+            done
+        fi
+        rm -f "$run/$file"
+    done
+}
+
+# Wait outside the service lock: DHCP may still be negotiating at USB mount.
+start_web() {
+    exec 9>&- </dev/null >/dev/null 2>&1
+    trap '' HUP
+    tries=0
+    while [ "$tries" -lt 60 ]; do
+        [ "$(cat "$run/pid" 2>/dev/null)" = "$2" ] || return 0
+        iface=$(nvram get lan_ifname)
+        addr=$(ip -4 -o addr show dev "$iface" scope global 2>/dev/null |
+            awk '$3=="inet" {split($4,a,"/"); n++} END {if(n==1) print a[1]}')
+        if [ -n "$addr" ] && [ "$addr" != 0.0.0.0 ] && [ -S /var/run/tailscale/tailscaled.sock ]; then
+            # Stop, rollback or another startup hook may have run while waiting.
+            exec 9>"$run/lock"
+            flock -x 9
+            running pid && [ "$pid" = "$2" ] || return 0
+            if running lan-web.pid; then return 0; fi
+            nohup "$1/tailscale" web --listen="$addr:5252" 9>&- </dev/null >"$run/lan-web.log" 2>&1 &
+            echo "$!" > "$run/lan-web.pid"
+            sleep 1
+            running lan-web.pid || log "LAN web UI failed: see $run/lan-web.log"
+            return 0
+        fi
+        sleep 1
+        tries=$((tries+1))
+    done
+    log 'LAN web UI not started: no single LAN IPv4 address or daemon socket after 60s'
+}
+start() {
+    if running pid; then return; fi
+    if pidof tailscaled >/dev/null; then fail 'Another tailscaled is running'; fi
+    if [ ! -c /dev/net/tun ]; then
+        grep -q " tun$" /proc/misc || modprobe tun
+        mkdir -p /dev/net
+        [ -c /dev/net/tun ] || mknod /dev/net/tun c 10 200
+    fi
+    if [ "$(nvram get sw_mode)" = 3 ] && [ "$(nvram get wlc_psta)" = 1 ]; then
+        echo 1 > /proc/sys/net/ipv4/ip_forward
+    fi
+    nohup "$1/tailscaled" --tun=tailscale0 --statedir="$state" 9>&- </dev/null >"$run/daemon.log" 2>&1 &
+    daemon_pid=$!
+    echo "$daemon_pid" > "$run/pid"
+    if [ "$LAN_WEB_UI" = true ]; then
+        start_web "$1" "$daemon_pid" &
+    fi
+}
+healthy() {
+    running pid && [ "$(readlink "/proc/$pid/exe")" = "$1/tailscaled" ] &&
+        "$1/tailscale" status --json | jq -e '.BackendState=="Running" and .Self.Online and (.Health | length==0)' >/dev/null
+}
+wait_healthy() {
+    n=0
+    while [ "$n" -lt 30 ]; do
+        sleep 1
+        healthy "$1" 2>/dev/null && return 0
+        n=$((n+1))
+    done
+    return 1
+}
+
+# Only the initial package needs a pinned checksum. Subsequent updates use distsign.
+install() {
+    space
+    pkg=tailscale_1.106.6_arm64
+    sha=76acc25127c51ea02241030e996e986144d8b9e1097140bba84bd37853ed0c28
+    mkdir "$base"
+    trap 'rm -rf "$base/a"; rm -f "$base/install.tgz"; rmdir "$base"' EXIT
+    mkdir "$base/a"
+    file=$base/install.tgz
+    curl -fsS --max-time 180 "https://pkgs.tailscale.com/stable/$pkg.tgz" -o "$file"
+    sum=$(openssl dgst -sha256 -r "$file")
+    [ "${sum%% *}" = "$sha" ] || fail 'Archive checksum mismatch'
+    for name in tailscale tailscaled; do
+        tar -xzOf "$file" "$pkg/$name" > "$base/a/$name"
+        chmod 700 "$base/a/$name"
+    done
+    rm "$file"
+    manifest a > "$state/current.new"
+    sync
+    mv "$state/current.new" "$state/current"
+    trap - EXIT
+}
+
+update() {
+    healthy "$active" || fail 'Update skipped: current daemon not healthy'
+    space
+    # The updater replaces files by rename. Hard links avoid daily USB writes.
+    next=b; [ "$slot" = a ] || next=a
+    candidate=$base/$next
+    rm -rf "$candidate"
+    mkdir "$candidate"
+    ln "$active/tailscale" "$active/tailscaled" "$candidate/"
+    XDG_CACHE_HOME=$candidate "$candidate/tailscale" update --yes --track=stable >"$run/update.log" 2>&1 || fail "Update failed: see $run/update.log"
+    if cmp -s "$active/tailscaled" "$candidate/tailscaled" && cmp -s "$active/tailscale" "$candidate/tailscale"; then
+        log 'Already up to date'; return
+    fi
+    manifest "$next" > "$state/current.new"
+    sync
+    stop
+    start "$candidate"
+    if wait_healthy "$candidate"; then
+        mv "$state/current.new" "$state/current"
+        log "Updated to $("$candidate/tailscale" version | head -1)"
+    else
+        cp "$run/daemon.log" "$run/failed.log" || :
+        stop
+        start "$active"
+        wait_healthy "$active" || fail 'Rollback failed; check daemon.log'
+        fail 'Update failed health check; previous version restored'
+    fi
+}
+
+# Merlin may mount USB before or after services-start.
+case ${0##*/} in
+    services-start) set -- boot;;
+    post-mount) set -- mount "${1:-}";;
+    unmount) set -- unmount "${1:-}";;
+    services-stop) set -- stop;;
+esac
+case ${1:-} in
+    boot) cru a "$job" "0 4 * * * $self update"; mounted "$usb" '^ext4$' || exit 0; set -- start;;
+    mount|unmount) [ "${2:-}" = "$usb" ] || exit 0
+        if [ "$1" = mount ]; then set -- start; else set -- stop; fi;;
+    start|stop|install|cli|update) ;;
+    *) fail "Usage: $self install|start|stop|cli ...|update";;
+esac
+mkdir -p "$run"
+exec 9>"$run/lock"
+if [ "$1" = update ]; then flock -n 9 || fail 'Service busy'; else flock -x 9; fi
+if [ "$1" = stop ]; then stop; exit 0; fi
+mounted /jffs '^(jffs2|ubifs)$' || fail 'JFFS not mounted'
+mounted "$usb" '^ext4$' || fail 'TAILSCALE ext4 volume not mounted'
+[ ! -L "$base" ] || fail 'Unexpected link on USB'
+mkdir -p "$state"
+if [ "$1" = install ]; then
+    [ "$(uname -m)" = aarch64 ] || fail 'ARM64 required'
+    [ ! -e "$state/current" ] || fail 'Already installed'
+    install; exit 0
+fi
+read -r slot < "$state/current"
+case "$slot" in a|b) active=$base/$slot;; *) fail 'Invalid slot';; esac
+actual=$(manifest "$slot")
+[ "$actual" = "$(cat "$state/current")" ] || fail 'USB binary checksum mismatch'
+case "$1" in
+    start) start "$active";;
+    update) update;;
+    cli) shift; exec 9>&-; exec "$active/tailscale" "$@";;
+esac
