@@ -185,6 +185,9 @@ case ${0##*/} in
             start:tailscaleregister)
                 nohup /jffs/addons/tailscale-merlin/ui.sh setup </dev/null >/dev/null 2>&1 &
                 ;;
+            start:tailscalelogout)
+                nohup /jffs/addons/tailscale-merlin/ui.sh logout </dev/null >/dev/null 2>&1 &
+                ;;
             start:tailscalelan_*|stop:tailscalelan_*) exec /jffs/addons/tailscale-merlin/ui.sh route "$1" "$2";;
         esac
         exit 0;;

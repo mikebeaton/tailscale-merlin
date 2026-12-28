@@ -18,9 +18,11 @@ Connect your router to Tailscale and, optionally, reach other devices on your ho
 
 ## Register the router
 
-Refresh Merlin and open **Advanced Settings → Tailscale**. Click **Register this device** and sign in to Tailscale in the new tab. If the tab doesn’t open, click **Open sign-in page**. Use a trusted connection to Merlin: the link authorises this router. If it expires, click **Register this device** again.
+Refresh Merlin and open **Advanced Settings → Tailscale**. Click **Registration required** and sign in to Tailscale in the new tab. If the tab doesn’t open, click **Open sign-in page**. Use a trusted connection to Merlin: the link authorises this router. If it expires, click **Registration required** again.
 
 The router now has its own Tailscale address. Registration doesn’t advertise any subnets.
+
+To sign out without uninstalling, click **Unregister** in the Connection row and confirm. This disconnects the router and expires its Tailscale key. Use a local connection to register again.
 
 ## Optional LAN access
 
@@ -30,7 +32,7 @@ Untick the box and click **Apply** to withdraw that subnet. This preserves other
 
 ## Status
 
-The Merlin page shows the latest status snapshot, updated once a minute. An amber warning beside the routes means forwarding is disabled for that protocol. Use **Tailscale Admin** to manage devices and approve routes. The installer doesn’t enable a separate Tailscale web server.
+The Merlin page shows the latest status snapshot, updated once a minute. Hover over **Health warnings** or click the count to read the messages. An amber warning beside the routes means forwarding is disabled for that protocol. Use **Tailscale Admin** to manage devices and approve routes. The installer doesn’t enable a separate Tailscale web server.
 
 ## Updates
 

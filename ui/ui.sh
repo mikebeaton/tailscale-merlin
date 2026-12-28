@@ -63,20 +63,32 @@ lan_subnet() {
 status() {
     v4=$(cat /proc/sys/net/ipv4/ip_forward 2>/dev/null || :)
     v6=$(cat /proc/sys/net/ipv6/conf/all/forwarding 2>/dev/null || :)
-    { api 'status?peers=false'; api prefs; } | jq -ces --arg subnet "$(lan_subnet)" --arg v4 "$v4" --arg v6 "$v6" '
+    # Escape markup in health messages before serving the JSON as an ASP file.
+    { api 'status?peers=false'; api prefs; } | jq -res --arg subnet "$(lan_subnet)" --arg v4 "$v4" --arg v6 "$v6" '
         .[0] as $s | .[1] as $p | ($p.AdvertiseRoutes // []) as $routes |
         {time: now | floor,
          state: ($s.BackendState // "Unavailable"), online: ($s.Self.Online == true),
          version: ($s.Version // "" | split("-")[0]),
-         warnings: ([$s.Health[]? | select($s.BackendState != "NeedsLogin" or . != "Tailscale is stopped.")] | length),
+         warnings: [$s.Health[]? | strings |
+             select($s.BackendState != "NeedsLogin" or . != "Tailscale is stopped.") |
+             gsub("https://login[.]tailscale[.]com/a/[^[:space:]]+"; "[sign-in link]")],
          ip: ([$s.TailscaleIPs[]? | select(contains(":") | not)][0]),
          subnet: $subnet, routes: $routes,
          forwardingDisabled: [
              if $v4 == "0" and any($routes[]; contains(":") | not) then "IPv4" else empty end,
              if $v6 == "0" and any($routes[]; contains(":")) then "IPv6" else empty end
-         ]}
+         ]} | @json | gsub("<"; "\\u003c")
     ' > "$web/tailscale-merlin.$$.asp"
     mv "$web/tailscale-merlin.$$.asp" "$web/tailscale-merlin.asp"
+}
+
+# Only undo forwarding if this integration was responsible for enabling it.
+release_forwarding() {
+    rm -f /jffs/tailscale/forward-lan
+    if [ -f "$run/forwarding" ] && api prefs | jq -e 'has("AdvertiseRoutes") and ([.AdvertiseRoutes[]? | select(contains(":") | not)] | length == 0)' >/dev/null; then
+        echo 0 > /proc/sys/net/ipv4/ip_forward
+        rm -f "$run/forwarding"
+    fi
 }
 
 # Never take a route list from the browser. Check that the LAN is still the
@@ -101,12 +113,27 @@ route() {
                 touch "$run/forwarding"
             fi
         else
-            rm -f /jffs/tailscale/forward-lan
-            if [ -f "$run/forwarding" ] && api prefs | jq -e 'has("AdvertiseRoutes") and ([.AdvertiseRoutes[]? | select(contains(":") | not)] | length == 0)' >/dev/null; then
-                echo 0 > /proc/sys/net/ipv4/ip_forward
-                rm -f "$run/forwarding"
-            fi
+            release_forwarding
         fi
+    fi
+    status
+}
+
+# Logout expires the current node key. Keep the installation for registration.
+logout() {
+    run=/var/run/tailscale-merlin
+    exec 7>"$run/setup.lock" 8>"$run/route.lock"
+    flock -n 7 || exit 1
+    flock -x 8
+    api 'status?peers=false' | jq -e '.BackendState=="Running" or .BackendState=="Stopped"' >/dev/null || exit 1
+    if ! /jffs/scripts/tailscale-merlin cli logout; then
+        logger -t TailscaleUpdate 'Tailscale logout failed'
+        status
+        exit 1
+    fi
+    rm -f "$web/tailscale-register.asp"
+    if [ "$(nvram get sw_mode)" = 3 ] && [ "$(nvram get wlc_psta)" = 1 ]; then
+        release_forwarding
     fi
     status
 }
@@ -171,8 +198,9 @@ setup() {
 case ${1:-} in
     route) route "$2" "$3";;
     setup) setup;;
+    logout) logout;;
     ready) ready;;
     boot) register; status;;
     status) status;;
-    *) echo "Usage: $0 boot|ready|setup|status|route start/stop event" >&2; exit 1;;
+    *) echo "Usage: $0 boot|ready|setup|logout|status|route start/stop event" >&2; exit 1;;
 esac

@@ -22,7 +22,11 @@ mkdir "$t/web" "$t/run" "$t/bin"
 cat > "$t/bin/service" <<'MOCK'
 #!/bin/sh
 echo "$*" >> "$T/calls"
-if [ "$2" = up ]; then
+if [ "$2" = logout ]; then
+    [ ! -e "$T/refuse" ] || exit 1
+    echo NeedsLogin > "$T/state"
+    echo '{"AdvertiseRoutes":null}' > "$T/prefs"
+elif [ "$2" = up ]; then
     i=0
     while [ ! -e "$T/web/tailscale-register.asp" ]; do
         i=$((i+1)); [ "$i" -le 60 ] || exit 1
@@ -36,15 +40,19 @@ chmod +x "$t/bin/service"
 export T=$t
 sed -e 's@/jffs/scripts/tailscale-merlin@$T/bin/service@g' \
     -e 's@/var/run/tailscale-merlin@$T/run@g' -e 's@/www/user@$T/web@g' \
+    -e 's@/jffs/tailscale/forward-lan@$T/forward-lan@g' -e 's@/proc/sys/net/ipv4/ip_forward@$T/ipv4@g' \
     -e '/^case ${1:-} in/,$d' ui/ui.sh > "$t/test"
 cat >> "$t/test" <<'MOCK'
-nvram() { echo br0; }
+nvram() { case $2 in sw_mode) echo 3;; wlc_psta) echo 1;; *) echo br0;; esac; }
+logger() { :; }
+echo 0 > "$T/ipv4"
 ip() { cat "$T/net"; }
 flock() { :; }
 api() {
     case $1 in
         prefs) cat "$T/prefs";;
-        *) printf '{"BackendState":"%s","AuthURL":"https://login.tailscale.com/a/test-only","Self":{"Online":true},"Health":["Tailscale is stopped."]}\n' "$(cat "$T/state")";;
+        *) if [ -s "$T/health" ]; then cat "$T/health"; return; fi
+           printf '{"BackendState":"%s","AuthURL":"https://login.tailscale.com/a/test-only","Self":{"Online":true},"Health":["Tailscale is stopped."]}\n' "$(cat "$T/state")";;
     esac
 }
 echo '{"AdvertiseRoutes":null,"secret":"private"}' > "$T/prefs"
@@ -52,7 +60,7 @@ echo '{"AdvertiseRoutes":null,"secret":"private"}' > "$T/prefs"
 echo NeedsLogin > "$T/state"
 ready
 [ ! -e "$T/calls" ] && [ ! -e "$web/tailscale-register.asp" ] || exit 1
-jq -e '.state == "NeedsLogin" and .warnings == 0' "$web/tailscale-merlin.asp" >/dev/null
+jq -e '.state == "NeedsLogin" and .warnings == []' "$web/tailscale-merlin.asp" >/dev/null
 setup
 jq -e '.url == "https://login.tailscale.com/a/test-only" and .until > now' "$T/link" >/dev/null
 [ ! -e "$web/tailscale-register.asp" ]
@@ -72,6 +80,30 @@ echo '{"AdvertiseRoutes":["192.168.4.0/23"]}' > "$T/prefs"
 route stop tailscalelan_192_168_4_0_23
 grep -Fxq 'cli set --advertise-routes=' "$T/calls"
 if (route start tailscalelan_10_0_0_0_8); then exit 1; fi
+# Text is preserved as JSON but cannot be interpreted as Merlin markup.
+echo '{"BackendState":"Running","Health":["First warning","<%test%> https://login.tailscale.com/a/test-only"]}' > "$T/health"
+status
+jq -e '.warnings == ["First warning","<%test%> [sign-in link]"]' "$web/tailscale-merlin.asp" >/dev/null
+if grep -Eq 'test-only|<%' "$web/tailscale-merlin.asp"; then exit 1; fi
+rm "$T/health"
+# Failure leaves forwarding alone. Successful logout releases only our own change.
+touch "$T/refuse" "$T/forward-lan" "$T/run/forwarding"
+echo 1 > "$T/ipv4"
+if (logout); then exit 1; fi
+[ "$(cat "$T/ipv4")" = 1 ]
+[ -e "$T/forward-lan" ]
+rm "$T/refuse"
+(logout)
+grep -Fxq 'cli logout' "$T/calls"
+[ "$(cat "$T/ipv4")" = 0 ]
+[ ! -e "$T/forward-lan" ]
+jq -e '.state == "NeedsLogin"' "$web/tailscale-merlin.asp" >/dev/null
+if (logout); then exit 1; fi
+setup
+jq -e '.state == "Running"' "$web/tailscale-merlin.asp" >/dev/null
+echo 1 > "$T/ipv4"
+(logout)
+[ "$(cat "$T/ipv4")" = 1 ]
 MOCK
 sh "$t/test"
 

@@ -16,15 +16,20 @@
 #ts {background:#4d595d; padding:14px 10px 22px; width:736px}
 #ts .splitLine {margin:10px 0 14px}
 #ts-status {font-weight:bold}
-#ts-status::before {content:""; display:inline-block; width:9px; height:9px; border-radius:50%; background:currentColor; margin-right:7px}
+#ts-status::before, #ts-join::before {content:""; display:inline-block; width:9px; height:9px; border-radius:50%; background:currentColor; margin-right:7px}
 #ts-status.online {color:#a6f2c0}
 #ts-routes {color:inherit}
 #ts .warning {color:#ffdb8a; font-weight:bold}
 #ts .links {margin:14px 5px 0; padding-left:20px; list-style:disc; line-height:2.2}
 #ts .links a {display:inline-block; min-width:150px; font:inherit; font-weight:bolder; color:#fff; text-decoration:underline}
-#ts .links a:not([href]) {cursor:default; text-decoration:none; color:#bfcacc}
-#ts .links [hidden] {display:none}
-#ts #ts-join {min-width:162px; margin-right:8px}
+#ts [hidden] {display:none !important}
+#ts .action {border:0; padding:0; background:none; font:inherit; font-weight:bold; color:inherit; cursor:pointer; text-decoration:underline}
+#ts #ts-join, #ts #ts-warnings {color:#ffdb8a}
+#ts #ts-warnings {margin-left:12px; text-decoration-style:dotted}
+#ts #ts-unregister {float:right; color:white}
+#ts #ts-details {margin:6px 0 0; line-height:1.4; white-space:pre-line; overflow-wrap:anywhere}
+#ts #ts-login {color:white; text-decoration:underline; margin-left:12px}
+#ts #ts-join-note:not(:empty) {display:block; margin-top:5px}
 #ts #ts-apply {margin-left:12px; min-width:80px}
 #ts #ts-route-note {margin-top:5px; line-height:1.4}
 #ts .credit {margin:16px 5px 0; text-align:right; font-size:12px; color:#bfcacc}
@@ -72,7 +77,7 @@ async function registerDevice() {
                 if (link.href === login.url) {
                     link.removeAttribute('href');
                     link.hidden = true;
-                    note.textContent = 'Link expired. Click Register this device to try again.';
+                    note.textContent = 'Link expired. Click Registration required to try again.';
                 }
             }, login.until * 1000 - Date.now());
             return;
@@ -81,6 +86,27 @@ async function registerDevice() {
     finally { button.disabled = false; }
     if (tab && !tab.closed) tab.close();
     note.textContent = 'Could not get a sign-in link. Check your connection and try again.';
+}
+async function unregisterDevice() {
+    if (!window.confirm('Unregister this router from Tailscale?\n\nThis disconnects the router and ends remote access through it. Use a local connection to register again. Tailscale will stay installed.')) return;
+    const button = document.getElementById('ts-unregister');
+    const note = document.getElementById('ts-join-note');
+    button.disabled = true;
+    document.getElementById('ts-advertise').disabled = document.getElementById('ts-apply').disabled = true;
+    note.textContent = 'Unregistering…';
+    try {
+        await requestService('start_tailscalelogout');
+        for (let i = 0; i < 15; ++i) {
+            await new Promise(resolve => setTimeout(resolve, 1000));
+            const response = await fetch('/user/tailscale-merlin.asp', {cache:'no-store'});
+            if ((await response.json()).state === 'NeedsLogin') {
+                note.textContent = '';
+                return refreshStatus();
+            }
+        }
+    } catch (error) { /* The Tailscale connection may already have closed. */ }
+    finally { button.disabled = false; }
+    note.textContent = 'Could not confirm logout. Reload Merlin from the LAN to check.';
 }
 function configureLAN(data) {
     const box = document.getElementById('ts-advertise');
@@ -95,7 +121,8 @@ function configureLAN(data) {
     button.disabled = true;
     note.textContent = data.state !== 'Running' ? 'Connect to Tailscale first.' :
         !valid ? 'Could not identify a single LAN subnet.' : enabled ?
-        'Check route approval in Tailscale Admin.' : 'Allow remote access to this LAN after route approval.';
+        'In Tailscale Admin, open this router’s Edit route settings and approve the subnet if needed.' :
+        'To reach other devices on this LAN over Tailscale, tick Advertise LAN, click Apply, then approve the route in Tailscale Admin.';
     box.onchange = () => { button.disabled = box.checked === enabled; };
     button.onclick = async () => {
         const action = (box.checked ? 'start' : 'stop') + '_tailscalelan_' + subnet.replace(/[./]/g, '_');
@@ -123,12 +150,19 @@ function refreshStatus() {
             configureLAN(data);
             const running = data.state === 'Running';
             const online = running && data.online;
-            const states = {NeedsLogin:'Sign-in required', NeedsMachineAuth:'Awaiting device approval',
+            const states = {NeedsMachineAuth:'Awaiting device approval',
                 NoState:'Not configured', Unavailable:'Daemon unavailable'};
             const status = get('status');
             status.textContent = running ? (online ? 'Online' : 'Offline') : (states[data.state] || data.state);
-            if (data.warnings) status.textContent += ' · Health warnings: ' + data.warnings;
-            status.className = online && !data.warnings ? 'online' : 'warning';
+            status.hidden = data.state === 'NeedsLogin';
+            status.className = online ? 'online' : 'warning';
+            const warnings = Array.isArray(data.warnings) ? data.warnings : [];
+            const count = get('warnings');
+            count.hidden = warnings.length === 0;
+            count.textContent = 'Health warnings: ' + warnings.length;
+            count.title = get('details').textContent = warnings.join('\n');
+            if (count.hidden) get('details').hidden = true;
+            get('unregister').hidden = !running && data.state !== 'Stopped';
             get('version').textContent = data.version || '—';
             get('ip').textContent = data.ip || '—';
             get('routes').textContent = data.routes.join(', ') || (running ? 'None' : '—');
@@ -139,9 +173,14 @@ function refreshStatus() {
             if (get('register').hidden) {
                 get('login').removeAttribute('href');
                 get('login').hidden = true;
+                get('join-note').textContent = '';
             }
             if (['NeedsLogin', 'NeedsMachineAuth', 'Starting', 'NoState'].includes(data.state)) setTimeout(refreshStatus, 3000);
-        }).catch(() => { get('status').textContent = 'Status unavailable'; });
+        }).catch(() => {
+            get('register').hidden = get('unregister').hidden = get('warnings').hidden = get('details').hidden = true;
+            get('status').hidden = false;
+            get('status').textContent = 'Status unavailable';
+        });
 }
 </script>
 </head>
@@ -158,7 +197,18 @@ function refreshStatus() {
     <div class="formfonttitle"><span id="ts-time"></span>Tailscale</div>
     <div class="splitLine"></div>
     <table class="FormTable" width="100%" cellpadding="4" cellspacing="0">
-        <tr><th>Connection</th><td id="ts-status" role="status">Checking…</td></tr>
+        <tr><th>Connection</th><td>
+            <button type="button" class="action" id="ts-unregister" onclick="unregisterDevice()" hidden>Unregister</button>
+            <span id="ts-status" role="status">Checking…</span>
+            <span id="ts-register" hidden>
+                <button type="button" class="action" id="ts-join" title="Register this router with Tailscale" onclick="registerDevice()">Registration required</button>
+                <a id="ts-login" target="_blank" rel="noopener noreferrer" hidden>Open sign-in page</a>
+            </span>
+            <button type="button" class="action" id="ts-warnings" aria-controls="ts-details" aria-expanded="false" hidden
+                onclick="const details = document.getElementById('ts-details'); details.hidden = !details.hidden; this.setAttribute('aria-expanded', !details.hidden)"></button>
+            <div id="ts-details" hidden></div>
+            <span id="ts-join-note" role="status"></span>
+        </td></tr>
         <tr><th>Tailscale IPv4 address</th><td id="ts-ip">—</td></tr>
         <tr><th>Advertised routes</th><td><span id="ts-routes">—</span><span id="ts-forwarding" class="warning"></span></td></tr>
         <tr><th>Subnet routing</th><td>
@@ -169,11 +219,6 @@ function refreshStatus() {
         <tr><th>Version</th><td id="ts-version">—</td></tr>
     </table>
     <ul class="formfontdesc links">
-        <li id="ts-register" hidden>
-            <input id="ts-join" type="button" class="button_gen" value="Register this device" onclick="registerDevice()">
-            <a id="ts-login" target="_blank" rel="noopener noreferrer" hidden>Open sign-in page</a>
-            <span id="ts-join-note" role="status">Sign in to add this router to your tailnet.</span>
-        </li>
         <li><a href="https://login.tailscale.com/admin/machines" target="_blank" rel="noopener noreferrer">Tailscale Admin</a> Manage devices and approve routes.</li>
     </ul>
     <div class="credit">Tailscale integration by <a href="https://github.com/mikebeaton/tailscale-merlin" target="_blank" rel="noopener noreferrer">tailscale-merlin</a></div>
