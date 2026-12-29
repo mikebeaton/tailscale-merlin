@@ -7,13 +7,23 @@ owns_forwarding() {
         [ "$(nvram get wlc_psta)" = 1 ] && [ "$(cat /proc/sys/net/ipv4/ip_forward)" = 1 ]
 }
 
+ask_yes_no() {
+    while :; do
+        printf '%s ' "$1"
+        IFS= read -r answer <&4 || fail 'No answer; uninstall cancelled'
+        case ${answer:-${2:-}} in
+            [Yy]|[Yy][Ee][Ss]) return 0;;
+            [Nn]|[Nn][Oo]) return 1;;
+        esac
+    done
+}
+
 confirm_uninstall() {
     echo 'Uninstall tailscale-merlin? Use a local connection, not Tailscale.'
     echo 'This stops Tailscale and deletes its local device keys, settings and USB binaries.'
     echo 'It does not remove the device from Tailscale Admin.'
     exec 4</dev/tty
-    printf 'Type uninstall to continue: '
-    if ! IFS= read -r answer <&4 || [ "$answer" != uninstall ]; then
+    if ! ask_yes_no 'Continue with uninstall? [y/n]'; then
         echo 'Cancelled.'
         exit 1
     fi
@@ -21,14 +31,9 @@ confirm_uninstall() {
     if owns_forwarding; then
         echo 'tailscale-merlin enabled IPv4 forwarding in Media Bridge mode.'
         echo 'Choose n to leave it on if another service needs it. Either choice uninstalls Tailscale.'
-        while :; do
-            printf 'Turn off IPv4 forwarding (recommended)? [Y/n] '
-            IFS= read -r answer <&4 || fail 'No answer; uninstall cancelled'
-            case $answer in
-                ''|[Yy]|[Yy][Ee][Ss]) restore_forwarding=true; break;;
-                [Nn]|[Nn][Oo]) break;;
-            esac
-        done
+        if ask_yes_no 'Turn off IPv4 forwarding (recommended)? [Y/n]' y; then
+            restore_forwarding=true
+        fi
     fi
     exec 4<&-
     exec 6>/tmp/tailscale-merlin-install.lock

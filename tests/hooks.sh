@@ -112,10 +112,12 @@ grep -Fxq '/tmp/mnt/Drive Name' "$root/other"
 printf 'hook\npost-mount\nA B\n' | cmp - "$root/args"
 mv "$root/real" "$service"
 # Cancel and checksum failure must not remove hooks, credentials or binaries.
-echo n > "$root/dev/tty"
+# Neither an empty line nor an invalid answer should confirm or cancel.
+printf '\ninvalid\nn\n' > "$root/dev/tty"
 if "$service" uninstall > "$root/out"; then exit 1; fi
+[ "$(grep -Fo '[y/n]' "$root/out" | wc -l)" -eq 3 ]
 grep -q Cancelled "$root/out"
-echo uninstall > "$root/dev/tty"
+echo y > "$root/dev/tty"
 echo corrupt > "$base/a/tailscale"
 if "$service" uninstall > "$root/out" 2> "$root/err"; then exit 1; fi
 grep -q 'USB binary checksum mismatch' "$root/err"
@@ -140,7 +142,7 @@ forward=$root/proc/sys/net/ipv4/ip_forward
 mkdir -p "${forward%/*}"
 echo 1 > "$forward"
 touch "$run/forwarding"
-printf 'uninstall\n\n' > "$root/dev/tty"
+printf 'Y\n\n' > "$root/dev/tty"
 "$addon/uninstall.sh" > "$root/out"
 if grep -q Reboot "$root/out"; then exit 1; fi
 cmp "$root/expected" "$menu"
@@ -164,7 +166,7 @@ for scenario in keep router unmarked; do
     seed
     install_test
     echo 1 > "$forward"
-    echo uninstall > "$root/dev/tty"
+    echo y > "$root/dev/tty"
     export MODE=3
     case $scenario in
         keep) touch "$run/forwarding"; echo n >> "$root/dev/tty";;
