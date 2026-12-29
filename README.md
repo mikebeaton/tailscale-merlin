@@ -1,11 +1,12 @@
 # Stock Tailscale on Asuswrt-Merlin
 
-- **Stock Tailscale.** The installer downloads the official, unmodified ARM64 binaries directly from Tailscale. They run in kernel mode without Entware or additional packages.
-- **Merlin WebUI integration.** The installer adds **Advanced Settings → Tailscale**, where you can register and unregister your router, check its status and manage LAN access.
-- **Automatic signed updates and rollback.** The router checks daily for signed updates from Tailscale’s stable channel and restores the previous version if the new one fails its health check.
-- **Internal key storage.** The programs run from USB, but the device keys and configuration stay on the router.
-- **Startup integrity checks.** At installation and after each successful update, SHA-256 checksums of the verified Tailscale executables are saved to the router’s internal flash. These are checked before startup to detect corruption or tampering with the USB drive.
-- **Access Point and Media Bridge support.** You can reach your LAN even when this router isn’t your internet gateway. Tested on the RT-AX86U in Wireless Router, Access Point and Media Bridge modes.
+- **Stock Tailscale.** Official, unmodified ARM64 binaries downloaded directly from Tailscale. Runs in kernel mode, with no additional packages required.
+- **Native Merlin WebUI integration.** Register, unregister, pause and resume Tailscale, check connection status and health warnings, and manage subnet routing under **Advanced Settings → Tailscale**.
+- **Automatic subnet discovery.** Select individual LAN, WAN and configured static routes to advertise. Accept routes from other Tailscale devices. Manage existing advertisements even after your network configuration changes.
+- **Routing safeguards.** Automatically manage IPv4 forwarding, warn before changes that could prevent local access to your router, and identify active routing conflicts.
+- **Wireless Router, Access Point and Media Bridge support.** Reach your LAN even when this router isn’t your internet gateway. Tested in all three modes on the RT-AX86U.
+- **Automatic signed updates and rollback.** Daily checks for signed updates from Tailscale’s stable channel. Automatically restore the previous version if an update fails its health check.
+- **Internal key storage and startup integrity checks.** The programs run from USB, but device keys, configuration and trusted executable checksums stay on the router’s internal flash. Executables are verified before startup.
 
 ## Install
 
