@@ -57,12 +57,13 @@
 #ts-choice button:focus-visible {outline:2px solid white}
 </style>
 <script>
-function showTailscale() {
+async function showTailscale() {
     // Merlin normally compares the filename alone with the sidebar URL.
     current_url = location.pathname;
     document.form.current_page.value = document.form.next_page.value = location.pathname.slice(1);
     show_menu();
-    refreshStatus();
+    // Only on first load: ask Merlin for one new snapshot if the cache is unusable.
+    if (!await refreshTailscaleStatus()) await refreshNow();
 }
 async function requestService(action, signal) {
     const response = await fetch('/applyapp.cgi', {method:'POST', signal,
@@ -221,7 +222,7 @@ async function applyChange(action, note, message, done) {
         }
     } catch (error) { /* A pause or logout may have closed this connection. */ }
     finally { enabled.forEach(control => control.disabled = false); }
-    if (result) return refreshStatus(result);
+    if (result) return refreshTailscaleStatus(result);
     note.textContent = 'Change not confirmed. Refresh status from the LAN to check.';
 }
 function changeConnection(action) {
@@ -282,13 +283,19 @@ function configureLAN(data) {
         }
         // Pick up approval from the next status snapshot without undoing an edit.
         statusTimer = setTimeout(() => {
-            if (!box.disabled && box.checked === enabled) refreshStatus();
+            if (!box.disabled && box.checked === enabled) refreshTailscaleStatus();
         }, 15000);
     }
 }
+function snapshotDate(seconds) {
+    if (!Number.isFinite(seconds) || seconds <= 0) return null;
+    const date = new Date(seconds * 1000);
+    return Number.isFinite(date.getTime()) ? date : null;
+}
 function updateTime(seconds) {
-    if (!seconds) return 'n/a';
-    return new Date(seconds * 1000).toLocaleString('en-GB', {
+    const date = snapshotDate(seconds);
+    if (!date) return 'n/a';
+    return date.toLocaleString('en-GB', {
         day:'numeric', month:'short', year:'numeric', hour:'2-digit', minute:'2-digit'
     });
 }
@@ -310,14 +317,18 @@ async function refreshNow() {
         await requestService('start_tailscalestatus', signal);
         while (!signal.aborted) {
             await new Promise(resolve => setTimeout(resolve, 500));
-            const data = await readStatus(signal);
-            if (Number.isFinite(data.time) && data.time !== previous?.time) return await refreshStatus(data);
+            const data = await readStatus(signal).catch(() => null);
+            if (snapshotDate(data?.time) && data.time !== previous?.time) {
+                await refreshTailscaleStatus(data);
+                return;
+            }
         }
     } catch (error) { /* Keep the previous snapshot and its timestamp. */ }
     finally { button.disabled = false; }
     note.textContent = 'Refresh failed.';
 }
-function refreshStatus(snapshot) {
+// Merlin's state.js owns refreshStatus(xhr) for its /ajax_status.xml poll.
+function refreshTailscaleStatus(snapshot) {
     const get = id => document.getElementById('ts-' + id);
     const showWarnings = warnings => {
         const active = Array.isArray(warnings) && warnings.length > 0;
@@ -330,9 +341,9 @@ function refreshStatus(snapshot) {
     };
     get('forwarding').textContent = '';
     return (snapshot ? Promise.resolve(snapshot) : readStatus()).then(async data => {
-            const time = new Date(data.time * 1000);
+            const time = snapshotDate(data?.time);
+            if (!time || Date.now() - time > 180000 || !Array.isArray(data.routes) || !data.state) throw Error('Invalid or stale status');
             get('time').textContent = 'Status as of: ' + time.toLocaleTimeString();
-            if (Date.now() - time > 180000) throw Error('Stale status');
             get('refresh-note').textContent = '';
             savedRoutes = data.routes;
             routeKey = data.routeKey || '';
@@ -377,14 +388,18 @@ function refreshStatus(snapshot) {
             } else if (pendingLogin && ((pendingLogin.routeKey || '') !== routeKey || !validLogin(pendingLogin))) {
                 setLogin(null);
             }
-            if (['NeedsLogin', 'NeedsMachineAuth', 'Starting', 'NoState'].includes(data.state)) statusTimer = setTimeout(refreshStatus, 3000);
+            if (['NeedsLogin', 'NeedsMachineAuth', 'Starting', 'NoState'].includes(data.state)) statusTimer = setTimeout(refreshTailscaleStatus, 3000);
+            return data.state !== 'Unavailable';
         }).catch(() => {
             get('register').hidden = get('pause').hidden = get('unregister').hidden = true;
             showWarnings(null);
             get('advertise').disabled = get('accept').disabled = true;
             get('apply').disabled = true;
             setLogin(null);
+            get('time').textContent = 'Status as of: n/a';
+            get('status').className = 'warning';
             get('status').textContent = 'Status unavailable';
+            return false;
         });
 }
 </script>
@@ -453,7 +468,7 @@ function refreshStatus(snapshot) {
     <div class="formfonttitle">
         <span id="ts-snapshot">
             <span id="ts-refresh-note" class="warning" role="status"></span>
-            <span id="ts-time" aria-live="polite"></span>
+            <span id="ts-time" aria-live="polite">Status as of: n/a</span>
             <button type="button" id="ts-refresh" title="Refresh Tailscale status" aria-label="Refresh Tailscale status" onclick="refreshNow()">
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                     <path d="M21 10a9 9 0 1 0-1 7M21 4v6h-6"/>

@@ -117,16 +117,48 @@ async function reload(login, routes = []) {
         }
     };
     vm.runInNewContext(script, ctx);
-    await ctx.refreshStatus();
+    await ctx.refreshTailscaleStatus();
     assert.equal(fields['ts-register'].hidden, false);
     assert.equal(calls.length, 2);
     assert.equal(opened.length, 0);
     return {ctx, fields, calls, opened, expire, data};
 }
+async function testPageLoad() {
+    const good = {time:Date.now()/1000, state:'Running', online:true, routes:[]};
+    const stale = {...good, time:good.time-300};
+    for (const initial of [good, stale, {}, null, {...good,state:'Unavailable'}, {...good,time:'bad'}]) {
+        const fields = {}, actions = [];
+        const merlinRefresh = () => {};
+        const ctx = {
+            refreshStatus:merlinRefresh, show_menu() {}, location:{pathname:'/user/Tailscale_Merlin.asp'},
+            document:{form:{current_page:{}, next_page:{}}, getElementById(id) { return fields[id] ??= {}; }},
+            AbortSignal, URLSearchParams, clearTimeout() {}, setTimeout(fn) { fn(); },
+            async fetch(path, options) {
+                if (path === '/applyapp.cgi') {
+                    const action = options.body.get('rc_service');
+                    actions.push(action);
+                    return {json:async () => ({run_service:action})};
+                }
+                if (!initial && !actions.length) throw Error('No snapshot');
+                return {json:async () => actions.length ? {...good,time:good.time+1} : initial};
+            }
+        };
+        vm.runInNewContext(script, ctx);
+        await ctx.showTailscale();
+        assert.equal(ctx.refreshStatus, merlinRefresh);
+        assert.deepEqual(actions, initial === good ? [] : ['start_tailscalestatus']);
+        assert.equal(fields['ts-status'].textContent, 'Online');
+        await ctx.refreshTailscaleStatus({time:'bad'});
+        assert.equal(fields['ts-time'].textContent, 'Status as of: n/a');
+        assert.equal(fields['ts-status'].className, 'warning');
+        assert.equal(ctx.updateTime(1e30), 'n/a');
+        assert.equal(actions.length, initial === good ? 0 : 1);
+    }
+}
 async function testRefresh() {
     const {ctx, fields, data} = await reload(null);
     Object.assign(data, {state:'Running', online:true, warnings:[], time:Date.now()/1000-60});
-    await ctx.refreshStatus();
+    await ctx.refreshTailscaleStatus();
     const box = fields['ts-advertise'];
     box.checked = true;
     box.onchange();
@@ -163,7 +195,7 @@ async function testRefresh() {
 async function testRouting() {
     const {ctx, fields, data} = await reload(null);
     Object.assign(data, {state:'Running', online:true, canPause:true, warnings:[], acceptRoutes:false, lanAllowed:true});
-    await ctx.refreshStatus();
+    await ctx.refreshTailscaleStatus();
     const pause = fields['ts-pause'], accept = fields['ts-accept'], apply = fields['ts-apply'];
     const lan = fields['ts-advertise'], actions = [], fetch = ctx.fetch;
     ctx.URLSearchParams = URLSearchParams;
@@ -186,7 +218,7 @@ async function testRouting() {
     assert.deepEqual(actions, []);
     lan.checked = accept.checked = true;
     lan.onchange(); accept.onchange();
-    await ctx.refreshStatus();
+    await ctx.refreshTailscaleStatus();
     assert(!apply.disabled && accept.checked && lan.checked);
     await apply.onclick();
     assert(apply.disabled && accept.checked && lan.checked);
@@ -202,15 +234,15 @@ async function testRouting() {
     assert(lan.checked && !accept.checked && apply.disabled);
     assert.deepEqual(actions, ['start_tailscaleroutes_11_192_168_1_0_24',
         'start_tailscalepause', 'start_tailscaleresume', 'start_tailscaleroutes_k0']);
-    await ctx.refreshStatus({...data, acceptRoutes:null});
+    await ctx.refreshTailscaleStatus({...data, acceptRoutes:null});
     assert(accept.disabled && apply.disabled);
-    await ctx.refreshStatus({...data, state:'NoState', online:false});
+    await ctx.refreshTailscaleStatus({...data, state:'NoState', online:false});
     assert(!pause.hidden && pause.value === 'Pause' && fields['ts-unregister'].hidden);
 }
 async function testControls() {
     const {ctx, fields, data} = await reload(null);
     Object.assign(data, {state:'Running', online:true, warnings:['First', 'Second']});
-    await ctx.refreshStatus();
+    await ctx.refreshTailscaleStatus();
     assert(fields['ts-health-empty'].hidden && !fields['ts-health-list'].hidden);
     assert.equal(fields['ts-warnings'].textContent, '2 active');
     assert.equal(fields['ts-details'].textContent, data.warnings.join('\n'));
@@ -251,20 +283,21 @@ async function testControls() {
     assert.equal(fields['ts-details'].textContent, '');
     assert(fields['ts-unregister'].hidden && !fields['ts-register'].hidden);
     data.state = 'Unavailable';
-    await ctx.refreshStatus();
+    await ctx.refreshTailscaleStatus();
     assert.equal(fields['ts-health-empty'].textContent, '-');
     data.state = 'Running';
     data.warnings = ['New warning'];
-    await ctx.refreshStatus();
+    await ctx.refreshTailscaleStatus();
     assert.equal(fields['ts-warnings'].title, 'New warning');
     data.time -= 300;
-    await ctx.refreshStatus();
+    await ctx.refreshTailscaleStatus();
     assert(!fields['ts-health-empty'].hidden && fields['ts-health-list'].hidden);
     assert.equal(fields['ts-health-empty'].textContent, '-');
 }
 (async () => {
     await testControls();
     await testRouting();
+    await testPageLoad();
     await testRefresh();
     const until = Date.now()/1000 + 45;
     const restored = await reload({url,until});
@@ -277,14 +310,14 @@ async function testControls() {
     assert.equal(restored.fields['ts-register'].value, 'Register');
     const completed = await reload({url,until});
     completed.data.state = 'Running';
-    await completed.ctx.refreshStatus();
+    await completed.ctx.refreshTailscaleStatus();
     assert(completed.fields['ts-register'].hidden);
     assert.equal(completed.fields['ts-join-note'].textContent, '');
     assert.equal(completed.fields['ts-checked'].textContent, 'n/a');
     assert.equal(completed.fields['ts-updated'].textContent, 'n/a');
     completed.data.lastChecked = 1798516800;
     completed.data.lastUpdated = 1798503929;
-    await completed.ctx.refreshStatus();
+    await completed.ctx.refreshTailscaleStatus();
     assert.match(completed.fields['ts-checked'].textContent, /Dec 2026/);
     assert.match(completed.fields['ts-updated'].textContent, /Dec 2026/);
     assert.notEqual(completed.fields['ts-checked'].textContent, completed.fields['ts-updated'].textContent);
@@ -294,15 +327,15 @@ async function testControls() {
         ['routerDisabled', 'IPv6 disabled on router'],
         ['disabled', 'IPv6 disabled on Tailscale interface'], ['unknown', 'Status unavailable']]) {
         completed.data.ip6State = state;
-        await completed.ctx.refreshStatus();
+        await completed.ctx.refreshTailscaleStatus();
         assert.equal(completed.fields['ts-ip6'].textContent, text);
     }
     completed.data.mediaBridge = true;
     completed.data.ip6State = 'routerDisabled';
-    await completed.ctx.refreshStatus();
+    await completed.ctx.refreshTailscaleStatus();
     assert.equal(completed.fields['ts-ip6'].textContent, 'IPv6 disabled on router in Media Bridge mode');
     completed.data.ip6State = 'disabled';
-    await completed.ctx.refreshStatus();
+    await completed.ctx.refreshTailscaleStatus();
     assert.equal(completed.fields['ts-ip6'].textContent, 'IPv6 disabled on Tailscale interface');
     for (const login of [null, {url,until:0}, {url:'https://login.tailscale.com.invalid/a/b',until}, {error:'login'}]) {
         const fresh = await reload(login);
@@ -316,7 +349,7 @@ async function testControls() {
     assert.equal(kept.calls.length, 2);
     assert.deepEqual(kept.opened, [[url, '_blank', 'noopener,noreferrer']]);
     kept.data.routeKey = 'changed';
-    await kept.ctx.refreshStatus();
+    await kept.ctx.refreshTailscaleStatus();
     assert.equal(kept.fields['ts-register'].value, 'Register');
     await test([]);
     const lan = '192.168.1.0/24';
