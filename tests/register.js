@@ -127,7 +127,8 @@ async function testControls() {
     const {ctx, fields, data} = await reload(null);
     Object.assign(data, {state:'Running', online:true, warnings:['First', 'Second']});
     await ctx.refreshStatus();
-    assert(!fields['ts-health'].hidden);
+    assert(fields['ts-health-empty'].hidden && !fields['ts-health-list'].hidden);
+    assert.equal(fields['ts-warnings'].textContent, '2 active');
     assert.equal(fields['ts-details'].textContent, data.warnings.join('\n'));
     const box = fields['ts-advertise'], apply = fields['ts-apply'], note = fields['ts-route-note'];
     for (const [advertised, allowed] of [[true,false], [true,null], [true,true], [false,false]]) {
@@ -160,8 +161,22 @@ async function testControls() {
     ctx.window.confirm = () => true;
     await ctx.unregisterDevice();
     assert.deepEqual(actions, ['start_tailscalelogout']);
-    assert(fields['ts-health'].hidden && box.disabled);
+    assert(box.disabled);
+    assert(!fields['ts-health-empty'].hidden && fields['ts-health-list'].hidden);
+    assert.equal(fields['ts-health-empty'].textContent, 'None');
+    assert.equal(fields['ts-details'].textContent, '');
     assert(fields['ts-unregister'].hidden && !fields['ts-register'].hidden);
+    data.state = 'Unavailable';
+    await ctx.refreshStatus();
+    assert.equal(fields['ts-health-empty'].textContent, '-');
+    data.state = 'Running';
+    data.warnings = ['New warning'];
+    await ctx.refreshStatus();
+    assert.equal(fields['ts-warnings'].title, 'New warning');
+    data.time -= 300;
+    await ctx.refreshStatus();
+    assert(!fields['ts-health-empty'].hidden && fields['ts-health-list'].hidden);
+    assert.equal(fields['ts-health-empty'].textContent, '-');
 }
 (async () => {
     await testControls();

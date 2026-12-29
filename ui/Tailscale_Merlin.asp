@@ -24,6 +24,7 @@
 #ts .links {margin:14px 5px 0; padding-left:20px; list-style:disc; line-height:2.2}
 #ts .links a {display:inline-block; min-width:150px; font:inherit; font-weight:bolder; color:#fff; text-decoration:underline}
 #ts [hidden] {display:none !important}
+#ts #ts-health-empty {color:#fff}
 #ts #ts-warnings {cursor:pointer; color:#ffdb8a; font-weight:bold; width:fit-content}
 #ts #ts-register, #ts #ts-unregister {margin-left:12px; min-width:100px}
 #ts #ts-details {margin:6px 0 0; line-height:1.4; white-space:pre-line; overflow-wrap:anywhere}
@@ -255,6 +256,15 @@ function configureLAN(data) {
 }
 function refreshStatus() {
     const get = id => document.getElementById('ts-' + id);
+    const showWarnings = warnings => {
+        const active = Array.isArray(warnings) && warnings.length > 0;
+        get('health-empty').hidden = active;
+        get('health-empty').textContent = Array.isArray(warnings) ? 'None' : '-';
+        get('health-list').hidden = !active;
+        const count = get('warnings');
+        count.textContent = active ? warnings.length + ' active' : '';
+        count.title = get('details').textContent = active ? warnings.join('\n') : '';
+    };
     get('forwarding').textContent = '';
     return fetch('/user/tailscale-merlin.asp', {cache: 'no-store'})
         .then(response => response.json()).then(async data => {
@@ -271,11 +281,7 @@ function refreshStatus() {
             const status = get('status');
             status.textContent = running ? (online ? 'Online' : 'Offline') : (states[data.state] || data.state);
             status.className = online ? 'online' : 'warning';
-            const warnings = Array.isArray(data.warnings) ? data.warnings : [];
-            const count = get('warnings');
-            get('health').hidden = warnings.length === 0;
-            count.textContent = warnings.length + ' active';
-            count.title = get('details').textContent = warnings.join('\n');
+            showWarnings(data.state === 'Unavailable' ? null : data.warnings);
             get('unregister').hidden = !running && data.state !== 'Stopped';
             get('version').textContent = data.version || '—';
             get('ip').textContent = data.ip || '—';
@@ -303,7 +309,8 @@ function refreshStatus() {
             }
             if (['NeedsLogin', 'NeedsMachineAuth', 'Starting', 'NoState'].includes(data.state)) setTimeout(refreshStatus, 3000);
         }).catch(() => {
-            get('register').hidden = get('unregister').hidden = get('health').hidden = true;
+            get('register').hidden = get('unregister').hidden = true;
+            showWarnings(null);
             get('advertise').disabled = true;
             get('apply').hidden = true;
             setLogin(null);
@@ -382,8 +389,9 @@ function refreshStatus() {
             <input type="button" class="button_gen" id="ts-unregister" value="Unregister" onclick="unregisterDevice()" hidden>
             <span id="ts-join-note" role="status"></span>
         </td></tr>
-        <tr id="ts-health" hidden><th>Health warnings</th><td>
-            <details>
+        <tr><th>Health warnings</th><td>
+            <span id="ts-health-empty">-</span>
+            <details id="ts-health-list" hidden>
                 <summary id="ts-warnings"></summary>
                 <div id="ts-details"></div>
             </details>
