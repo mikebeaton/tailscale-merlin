@@ -102,9 +102,60 @@ api() {
 media_bridge() {
     [ "$(nvram get sw_mode)" = 3 ] && [ "$(nvram get wlc_psta)" = 1 ]
 }
-lan_subnet() {
-    ip -4 route show dev "$(nvram get lan_ifname)" scope link proto kernel |
-        awk '$1 ~ /^[0-9.]+\/[0-9]+$/ {net=$1; n++} END {if (n==1) print net}'
+# Only offer main-table networks on Merlin's LAN and WAN interfaces. Static
+# routes must also match an enabled Merlin rule (destination, mask and gateway).
+detected_subnets() {
+    wan= rules=
+    if [ "$(nvram get sw_mode)" = 1 ]; then
+        wan="$(nvram get wan0_ifname) $(nvram get wan1_ifname)"
+    fi
+    if [ "$(nvram get sr_enable_x)" = 1 ]; then rules=$(nvram get sr_rulelist); fi
+    { ip -4 route show table main; ip -6 route show table main 2>/dev/null || :; } |
+    awk -v lan="$(nvram get lan_ifname)" -v wan="$wan" -v rules="$rules" '
+        BEGIN {
+            n=split(wan, names, " ")
+            for (i=1; i<=n; i++) iface[names[i]]="WAN"
+            iface[lan]="LAN"
+            n=split(rules, entries, "<")
+            for (i=1; i<=n; i++) {
+                split(entries[i], r, ">")
+                if (r[5] !~ /^(LAN|WAN|MAN)$/) continue
+                if (r[5]=="MAN") r[5]="WAN"
+                static[r[1],r[2],r[3]]=r[5]
+            }
+        }
+        function mask(bits,   i,m,b) {
+            for (i=0; i<4; i++) {
+                b=bits>8 ? 8 : (bits<0 ? 0 : bits)
+                m=m (i ? "." : "") (256-2^(8-b))
+                bits-=8
+            }
+            return m
+        }
+        $1 ~ /^[0-9a-f:.]+\/[1-9][0-9]*$/ && !/ linkdown/ {
+            dev=via=""
+            for (i=2; i<NF; i++) {
+                if ($i=="dev") dev=$(i+1)
+                if ($i=="via") via=$(i+1)
+            }
+            if (!dev || !iface[dev] || dev=="tailscale0" || dev=="lo") next
+            split($1, net, "/")
+            if (index($1, ":")) {
+                if ($1 !~ /^([23][0-9a-f]|f[cd])[0-9a-f][0-9a-f]:/ || net[2]>=128) next
+            } else if ($1 ~ /^(0\.|127\.|169\.254\.)/ || net[1]+0>=224 || net[2]>=32) next
+            if (!via && / proto kernel /) print iface[dev],$1
+            else if (via && static[net[1],mask(net[2]),via]==iface[dev]) print "Static",$1
+        }'
+}
+# Include previously advertised networks even if we cannot detect them now.
+# The CLI manages both default routes separately through --advertise-exit-node.
+subnet_choices() {
+    detected_subnets | jq -Rsc --argjson routes "$1" '
+        [split("\n")[] | select(length>0) | split(" ") | {kind:.[0], cidr:.[1]}] +
+        [$routes[] | select(. != "0.0.0.0/0" and . != "::/0") | {kind:"", cidr:.}] |
+        def order: .kind as $k | ["LAN","WAN","Static",""] | index($k);
+        group_by(.cidr) | map(min_by(order)) | sort_by(order,.cidr) |
+        map(. as $item | .selected = ($routes | index($item.cidr) != null))'
 }
 # Bind a registration choice to the exact list shown, without accepting routes
 # from the browser. The short digest detects a changed list, not authorisation.
@@ -132,6 +183,7 @@ connection_status() {
 status() {
     prefs=$(route_prefs) || prefs='{"routes":[],"acceptRoutes":null}'
     routes=$(printf '%s' "$prefs" | jq -c '.routes')
+    choices=$(subnet_choices "$routes")
     v4=$(cat /proc/sys/net/ipv4/ip_forward 2>/dev/null || :)
     v6=$(cat /proc/sys/net/ipv6/conf/all/forwarding 2>/dev/null || :)
     bridge=false
@@ -150,7 +202,7 @@ status() {
         tunnel6=unknown
     fi
     # Escape markup in health messages before serving the JSON as an ASP file.
-    connection_status | jq -re --arg subnet "$(lan_subnet)" --arg v4 "$v4" --arg v6 "$v6" \
+    connection_status | jq -re --argjson choices "$choices" --arg choiceKey "$(route_key "$choices")" --arg v4 "$v4" --arg v6 "$v6" \
         --argjson checked "$(file_time /jffs/tailscale/last-check)" --argjson updated "$(file_time /jffs/tailscale/current)" \
         --arg tunnel6 "$tunnel6" --argjson bridge "$bridge" \
         --argjson prefs "$prefs" --arg routeKey "$(route_key "$routes")" '
@@ -169,11 +221,10 @@ status() {
          mediaBridge: $bridge,
          ip6State: (if $tunnel6 == "routerDisabled" or $tunnel6 == "disabled" or $tunnel6 == "unknown" then $tunnel6
              elif $active6 then "active" elif $ip6 then "inactive" else null end),
-         subnet: $subnet, routes: $routes, routeKey: $routeKey, acceptRoutes: $prefs.acceptRoutes,
-         lanAllowed: (if $s.BackendState == "Running" and $s.Self.Online == true and
-             $subnet != "" and ($routes | index($subnet) != null) and
+         choices: $choices, choiceKey: $choiceKey, routes: $routes, routeKey: $routeKey, acceptRoutes: $prefs.acceptRoutes,
+         unapproved: (if $s.BackendState == "Running" and $s.Self.Online == true and
              ($s.Self.AllowedIPs | type == "array" and length > 0)
-             then ($s.Self.AllowedIPs | index($subnet) != null) else null end),
+             then ([$choices[] | select(.selected) | .cidr] - $s.Self.AllowedIPs) else null end),
          forwardingDisabled: [
              if $v4 == "0" and any($routes[]; contains(":") | not) then "IPv4" else empty end,
              if $v6 == "0" and any($routes[]; contains(":")) then "IPv6" else empty end
@@ -194,7 +245,7 @@ forward() {
     run=/var/run/tailscale-merlin
     exec 7>"$run/route.lock"
     flock -x 7
-    subnet=$(lan_subnet)
+    subnet=$(subnet_choices '[]' | jq -r '.[] | select(.kind=="LAN" and (.cidr|contains(":")|not)) | .cidr')
     [ -n "$subnet" ] && [ "$1" = "$(echo "$subnet" | tr './' '__')" ] || exit 1
     api 'status?peers=false' | jq -e '.BackendState=="Running"' >/dev/null || exit 1
     api prefs | jq -e --arg lan "$subnet" 'any(.AdvertiseRoutes[]?; . == $lan)' >/dev/null || exit 1
@@ -211,37 +262,38 @@ release_forwarding() {
     fi
 }
 
-# Never take a route list from the browser. Check that the LAN is still the
-# one displayed and preserve routes configured elsewhere, including exit nodes.
+# Rebuild the list under lock. The browser supplies only the Accept flag and,
+# for advertisement changes, a digest of the displayed choices and one bit each.
 route() {
     run=/var/run/tailscale-merlin
     exec 7>"$run/route.lock"
     flock -x 7
     api 'status?peers=false' | jq -e '.BackendState=="Running"' >/dev/null || exit 1
-    # The two flags are Advertise LAN and Accept routes: 1 on, 0 off, k keep.
-    # A LAN change must also identify the subnet shown when Apply was clicked.
     request=$1
-    flags=${request%%_*}
+    accept=${request%%_*}
     set --
-    case $flags in
-        [01][01k])
-            subnet=$(lan_subnet)
-            [ -n "$subnet" ] && [ "$request" = "${flags}_$(echo "$subnet" | tr './' '__')" ] || exit 1
-            routes=$(api prefs | jq -er --arg lan "$subnet" --arg advertise "${flags%?}" '
-                select(has("AdvertiseRoutes")) | (.AdvertiseRoutes // []) |
-                map(select(. != $lan and . != "0.0.0.0/0" and . != "::/0")) |
-                if $advertise=="1" then . + [$lan] else . end | join(",")') || exit 1
-            set -- "--advertise-routes=$routes";;
-        k[01]) [ "$request" = "$flags" ] || exit 1;;
+    case $request in
+        [01k]_*)
+            routes=$(advertised_routes) || exit 1
+            choices=$(subnet_choices "$routes") || exit 1
+            bits=${request##*_}
+            case $bits in ''|*[!01]*) exit 1;; esac
+            [ "$choices" != '[]' ] && [ "$request" = "${accept}_$(route_key "$choices")_$bits" ] || exit 1
+            selected=$(printf '%s' "$choices" | jq -ce --arg bits "$bits" '
+                select(length == ($bits | length)) |
+                [to_entries[] | .key as $i | select($bits[$i:$i+1]=="1") | .value]') || exit 1
+            cidrs=$(printf '%s' "$selected" | jq -er 'map(.cidr) | join(",")') || exit 1
+            set -- "--advertise-routes=$cidrs";;
+        [01]) ;;
         *) exit 1;;
     esac
-    case $flags in
-        ?1) set -- "$@" --accept-routes=true;;
-        ?0) set -- "$@" --accept-routes=false;;
+    case $accept in
+        1) set -- "$@" --accept-routes=true;;
+        0) set -- "$@" --accept-routes=false;;
     esac
     /jffs/scripts/tailscale-merlin cli set "$@" || exit 1
-    if [ "${flags%?}" != k ] && media_bridge; then
-        if [ "${flags%?}" = 1 ]; then
+    if [ "$request" != "$accept" ] && media_bridge; then
+        if printf '%s' "$selected" | jq -e 'any(.[]; .kind=="LAN" and (.cidr|contains(":")|not))' >/dev/null; then
             touch /jffs/tailscale/forward-lan
             enable_forwarding
         else
@@ -408,5 +460,5 @@ case ${1:-} in
     boot) register; status;;
     remove-menu) remove_menu "$2";;
     status) status;;
-    *) echo "Usage: $0 boot|ready|setup|pause|resume|logout|status|forward subnet|route flags[_subnet]" >&2; exit 1;;
+    *) echo "Usage: $0 boot|ready|setup|pause|resume|logout|status|forward subnet|route accept[_digest_bits]" >&2; exit 1;;
 esac

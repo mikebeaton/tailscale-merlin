@@ -57,12 +57,12 @@ sed -e 's@/jffs/scripts/tailscale-merlin@$T/bin/service@g' \
     -e 's@/proc/sys/net/ipv6/conf/@$T/conf/@g' \
     -e '/^case ${1:-} in/,$d' ui/ui.sh > "$t/test"
 cat >> "$t/test" <<'MOCK'
-nvram() { case $2 in sw_mode) echo 3;; wlc_psta) echo "${PSTA:-1}";; *) echo br0;; esac; }
+nvram() { case $2 in sw_mode) echo "${MODE:-3}";; wlc_psta) echo "${PSTA:-1}";; lan_ifname) echo br0;; wan0_ifname) echo eth0;; sr_enable_x) echo 1;; sr_rulelist) echo "${RULES:-}";; esac; }
 logger() { :; }
 echo 0 > "$T/ipv4"
 ip() {
     case $1 in
-        -6) [ -f "$T/tunnel6" ] && cat "$T/tunnel6";;
+        -6) [ "$2" = addr ] && [ -f "$T/tunnel6" ] && cat "$T/tunnel6";;
         -4) cat "$T/net";;
     esac
 }
@@ -112,22 +112,55 @@ jq -e --argjson checked "$(date -r "$T/last-check" +%s)" '.lastChecked == $check
 (setup n1)
 jq -e '.url == "https://login.tailscale.com/a/test-only" and .until > now' "$T/link" >/dev/null
 [ ! -e "$web/tailscale-register.asp" ]
-jq -e '.state == "Running" and .routes == [] and .subnet == ""' "$web/tailscale-merlin.asp" >/dev/null
+jq -e '.state == "Running" and .routes == [] and .choices == []' "$web/tailscale-merlin.asp" >/dev/null
 if grep -Eq 'test-only|private' "$web/tailscale-merlin.asp"; then exit 1; fi
 grep -Fxq 'cli set --accept-dns=false --auto-update=false --advertise-routes= --advertise-exit-node=false' "$T/calls"
 grep -Fxq 'login' "$T/calls"
 if (setup n2); then exit 1; fi
 [ "$(wc -l < "$T/calls")" -eq 2 ]
-echo '192.168.4.0/23 src 192.168.4.22' > "$T/net"
-route 1k_192_168_4_0_23
+echo '192.168.4.0/23 dev br0 proto kernel scope link src 192.168.4.22' > "$T/net"
+choice_key() { route_key "$(subnet_choices "$(advertised_routes)")"; }
+route "k_$(choice_key)_1"
 grep -Fxq 'cli set --advertise-routes=192.168.4.0/23' "$T/calls"
 echo '{"AdvertiseRoutes":["192.168.4.0/23","10.1.0.0/16","::/0","0.0.0.0/0"]}' > "$T/prefs"
-route 0k_192_168_4_0_23
+route "k_$(choice_key)_01"
 grep -Fxq 'cli set --advertise-routes=10.1.0.0/16' "$T/calls"
 echo '{"AdvertiseRoutes":["192.168.4.0/23"]}' > "$T/prefs"
-route 0k_192_168_4_0_23
+route "k_$(choice_key)_0"
 grep -Fxq 'cli set --advertise-routes=' "$T/calls"
-if (route 1k_10_0_0_0_8); then exit 1; fi
+# Keep a WAN advertisement, withdraw an orphan, add a Merlin static route.
+# Never offer learned, link-local or default routes, or overwrite newer edits.
+(
+    MODE=1
+    RULES='<10.0.0.0>255.255.0.0>192.168.4.2>1>LAN'
+    cp "$T/net" "$T/lan"
+    cat >> "$T/net" <<'NET'
+192.168.1.0/24 dev eth0 proto kernel scope link src 192.168.1.55
+192.168.1.254 dev eth0 proto kernel scope link
+10.0.0.0/16 via 192.168.4.2 dev br0
+10.0.0.0/8 via 192.168.4.2 dev br0
+10.0.1.0/24 dev tailscale0 proto kernel scope link
+fd12::/64 dev br0 proto kernel metric 256
+fe80::/64 dev br0 proto kernel metric 256
+default via 192.168.1.254 dev eth0
+NET
+    echo '{"AdvertiseRoutes":["192.168.1.0/24","10.1.0.0/16","::/0","0.0.0.0/0"]}' > "$T/prefs"
+    status
+    jq -e '(.choices|map(.kind))==["LAN","LAN","WAN","Static",""] and
+        (.choices|map(select(.selected)|.cidr))==["192.168.1.0/24","10.1.0.0/16"]' "$web/tailscale-merlin.asp" >/dev/null
+    id=$(choice_key)
+    : > "$T/calls"
+    (route "1_${id}_00110")
+    [ "$(cat "$T/calls")" = 'cli set --advertise-routes=192.168.1.0/24,10.0.0.0/16 --accept-routes=true' ]
+    : > "$T/calls"
+    if (route "1_${id}_0011") || (route "1_${id}_0011x"); then exit 1; fi
+    echo '{"AdvertiseRoutes":["192.168.4.0/23"]}' > "$T/prefs"
+    if (route "1_${id}_00110"); then exit 1; fi
+    id=$(choice_key)
+    mv "$T/lan" "$T/net"
+    if (route "1_${id}_1"); then exit 1; fi
+    [ ! -s "$T/calls" ]
+)
 # Manual AP repair: verify the live LAN, only claim a change we made this boot.
 (
     PSTA=0
@@ -149,23 +182,23 @@ if (route 1k_10_0_0_0_8); then exit 1; fi
     echo 0 > "$T/ipv4"
 )
 # Accepting peer routes and pausing must preserve our own advertisements.
-(route k1)
+(route 1)
 grep -Fxq 'cli set --accept-routes=true' "$T/calls"
 cp "$T/prefs" "$T/initial"
 (connection pause)
 jq -e '.state == "Stopped" and .warnings == [] and .acceptRoutes and .routes == ["192.168.4.0/23"]' "$web/tailscale-merlin.asp" >/dev/null
-if (connection pause) || (route k0); then exit 1; fi
+if (connection pause) || (route 0); then exit 1; fi
 (connection resume)
 cmp "$T/prefs" "$T/initial"
 jq -e '.state == "Running" and .acceptRoutes' "$web/tailscale-merlin.asp" >/dev/null
-(route k0)
+(route 0)
 grep -Fxq 'cli set --accept-routes=false' "$T/calls"
 jq -e '.acceptRoutes == false and .routes == ["192.168.4.0/23"]' "$web/tailscale-merlin.asp" >/dev/null
 # Apply both changes with one command, never partially apply a stale LAN change.
 : > "$T/calls"
-if (route 11_10_0_0_0_8) || (route 11) || (route kk) || (route k1_junk); then exit 1; fi
+if (route 1_aaaaaaaaaaaa_1) || (route 11) || (route kk) || (route 1_junk); then exit 1; fi
 [ ! -s "$T/calls" ]
-(route 11_192_168_4_0_23)
+(route "1_$(choice_key)_1")
 [ "$(cat "$T/calls")" = 'cli set --advertise-routes=192.168.4.0/23 --accept-routes=true' ]
 for state in NoState Starting NeedsMachineAuth Running; do
     echo "{\"BackendState\":\"$state\",\"HaveNodeKey\":true}" > "$T/health"
@@ -178,16 +211,16 @@ jq -e '.canPause == false' "$web/tailscale-merlin.asp" >/dev/null
 rm "$T/health"
 # Unknown, not allowed, allowed and not advertised, respectively.
 status
-jq -e 'has("lanAllowed") and .lanAllowed == null' "$web/tailscale-merlin.asp" >/dev/null
+jq -e 'has("unapproved") and .unapproved == null' "$web/tailscale-merlin.asp" >/dev/null
 echo '{"BackendState":"Running","Self":{"Online":true,"AllowedIPs":["100.64.0.1/32"]}}' > "$T/health"
 status
-jq -e '.lanAllowed == false' "$web/tailscale-merlin.asp" >/dev/null
+jq -e '.unapproved == ["192.168.4.0/23"]' "$web/tailscale-merlin.asp" >/dev/null
 echo '{"BackendState":"Running","Self":{"Online":true,"AllowedIPs":["100.64.0.1/32","192.168.4.0/23"]}}' > "$T/health"
 status
-jq -e '.lanAllowed == true' "$web/tailscale-merlin.asp" >/dev/null
+jq -e '.unapproved == []' "$web/tailscale-merlin.asp" >/dev/null
 echo '{"AdvertiseRoutes":null}' > "$T/prefs"
 status
-jq -e '.lanAllowed == null' "$web/tailscale-merlin.asp" >/dev/null
+jq -e '.unapproved == []' "$web/tailscale-merlin.asp" >/dev/null
 # Assigned addresses are not evidence that the tunnel can use IPv6.
 echo '{"BackendState":"Running","TailscaleIPs":["100.64.0.1","fd7a:115c:a1e0::1"]}' > "$T/health"
 mkdir -p "$T/conf/all" "$T/conf/tailscale0" "$T/conf/br0"

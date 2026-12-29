@@ -6,6 +6,14 @@ const script = page.split('<script>')[1].split('</script>')[0];
 const url = 'https://login.tailscale.com/a/test-only';
 
 const key = '123456789abc';
+const lanCIDR = '192.168.1.0/24';
+function subnetData(routes, subnet = lanCIDR) {
+    return {routes, choiceKey:key, unapproved:[], choices:subnet ? [{kind:'LAN', cidr:subnet, selected:routes.includes(subnet)}] : []};
+}
+function mockDocument(fields) {
+    const element = () => ({children:[], append(...items) { this.children.push(...items); }, replaceChildren() { this.children = []; }});
+    return {createElement:element, getElementById(id) { return fields[id] ??= element(); }};
+}
 async function test(routes, consent, error, blocked = false, subnet = '192.168.1.0/24', lanOnly = false) {
     const fields = {modelName_top:{textContent:'RT-TEST'}, 'ts-wait':{content:{cloneNode: () => 'template'}}}, requests = [];
     const dialog = fields['ts-choice'] = {open:false, showModal() { this.open = true; }, close() { this.open = false; }};
@@ -23,7 +31,7 @@ async function test(routes, consent, error, blocked = false, subnet = '192.168.1
         window: {
             open(...args) { opened.push(args); return blocked ? null : tab; }
         },
-        document: {getElementById(id) { return fields[id] ??= {}; }},
+        document:mockDocument(fields),
         setTimeout(fn, ms) { if (ms === 1000) fn(); }, clearTimeout() {},
         async fetch(path, options) {
             assert.equal(options.signal, signal);
@@ -40,7 +48,7 @@ async function test(routes, consent, error, blocked = false, subnet = '192.168.1
         }
     };
     vm.runInNewContext(script + ';savedRoutes = ' + JSON.stringify(routes) + ';routeKey = ' + JSON.stringify(routes.length ? key : ''), ctx);
-    ctx.configureLAN({subnet, routes, state:'NeedsLogin'});
+    ctx.configureSubnets({...subnetData(routes,subnet), state:'NeedsLogin'});
     await ctx.registerDevice();
     if (routes.length) {
         assert(dialog.open);
@@ -63,7 +71,7 @@ async function test(routes, consent, error, blocked = false, subnet = '192.168.1
         fields['ts-keep'].checked = consent === 'keep';
         fields['ts-keep'].onchange();
         if (lanOnly && consent === 'clear') assert.match(fields['ts-lan-hint'].textContent, /cleared before sign-in/);
-        if (consent === 'changed-lan') ctx.configureLAN({subnet:'10.0.0.0/8', routes, state:'NeedsLogin'});
+        if (consent === 'changed-lan') ctx.configureSubnets({...subnetData(routes,'10.0.0.0/8'), state:'NeedsLogin'});
         if (consent === 'stale') vm.runInContext('routeKey = "changed"', ctx);
         await fields['ts-confirm'].onclick();
         assert(!dialog.open);
@@ -104,11 +112,11 @@ async function test(routes, consent, error, blocked = false, subnet = '192.168.1
 async function reload(login, routes = []) {
     const fields = {'ts-register':{hidden:true, value:'Register'}};
     const calls = [], opened = [];
-    const data = {state:'NeedsLogin', time:Date.now()/1000, routes, routeKey:routes.length ? key : '', subnet:'192.168.1.0/24'};
+    const data = {state:'NeedsLogin', time:Date.now()/1000, ...subnetData(routes), routeKey:routes.length ? key : ''};
     let expire;
     const ctx = {
         AbortSignal,
-        document:{getElementById(id) { return fields[id] ??= {}; }},
+        document:mockDocument(fields),
         window:{open(...args) { opened.push(args); }},
         setTimeout(fn, ms) { if (ms !== 3000) expire = {fn, ms}; }, clearTimeout() { expire = null; },
         async fetch(path) {
@@ -121,7 +129,7 @@ async function reload(login, routes = []) {
     assert.equal(fields['ts-register'].hidden, false);
     assert.equal(calls.length, 2);
     assert.equal(opened.length, 0);
-    return {ctx, fields, calls, opened, expire, data};
+    return {ctx, fields, calls, opened, expire, data, box:(i=0) => fields['ts-subnets'].children[i].children[0]};
 }
 async function testPageLoad() {
     const good = {time:Date.now()/1000, state:'Running', online:true, routes:[]};
@@ -131,7 +139,7 @@ async function testPageLoad() {
         const merlinRefresh = () => {};
         const ctx = {
             refreshStatus:merlinRefresh, show_menu() {}, location:{pathname:'/user/Tailscale_Merlin.asp'},
-            document:{form:{current_page:{}, next_page:{}}, getElementById(id) { return fields[id] ??= {}; }},
+            document:{form:{current_page:{}, next_page:{}}, ...mockDocument(fields)},
             AbortSignal, URLSearchParams, clearTimeout() {}, setTimeout(fn) { fn(); },
             async fetch(path, options) {
                 if (path === '/applyapp.cgi') {
@@ -156,12 +164,11 @@ async function testPageLoad() {
     }
 }
 async function testRefresh() {
-    const {ctx, fields, data} = await reload(null);
-    Object.assign(data, {state:'Running', online:true, warnings:[], time:Date.now()/1000-60});
+    const {ctx, fields, data, box} = await reload(null);
+    Object.assign(data, {state:'Running', online:true, warnings:[], acceptRoutes:false, time:Date.now()/1000-60});
     await ctx.refreshTailscaleStatus();
-    const box = fields['ts-advertise'];
-    box.checked = true;
-    box.onchange();
+    box().checked = true;
+    box().onchange();
     let reads = 0;
     const actions = [];
     ctx.URLSearchParams = URLSearchParams;
@@ -184,7 +191,7 @@ async function testRefresh() {
     assert.deepEqual(actions, ['start_tailscalestatus']);
     assert.equal(reads, 3);
     assert.equal(fields['ts-details'].textContent, 'New');
-    assert(box.checked && !fields['ts-apply'].disabled);
+    assert(box().checked && !fields['ts-apply'].disabled);
     const time = fields['ts-time'].textContent;
     ctx.fetch = async () => { throw Error('Offline'); };
     await ctx.refreshNow();
@@ -193,11 +200,11 @@ async function testRefresh() {
     assert.equal(fields['ts-time'].textContent, time);
 }
 async function testRouting() {
-    const {ctx, fields, data} = await reload(null);
-    Object.assign(data, {state:'Running', online:true, canPause:true, warnings:[], acceptRoutes:false, lanAllowed:true});
+    const {ctx, fields, data, box} = await reload(null);
+    Object.assign(data, {state:'Running', online:true, canPause:true, warnings:[], acceptRoutes:false});
     await ctx.refreshTailscaleStatus();
     const pause = fields['ts-pause'], accept = fields['ts-accept'], apply = fields['ts-apply'];
-    const lan = fields['ts-advertise'], actions = [], fetch = ctx.fetch;
+    const actions = [], fetch = ctx.fetch;
     ctx.URLSearchParams = URLSearchParams;
     ctx.setTimeout = (fn, ms) => { if (ms === 1000) fn(); };
     ctx.fetch = async (path, options) => {
@@ -208,8 +215,8 @@ async function testRouting() {
             case 'start_tailscalefwd_192_168_1_0_24': data.forwardingDisabled = []; break;
             case 'start_tailscalepause': data.state = 'Stopped'; break;
             case 'start_tailscaleresume': data.state = 'Running'; break;
-            case 'start_tailscaleroutes_11_192_168_1_0_24': data.acceptRoutes = true; data.routes = [data.subnet]; break;
-            case 'start_tailscaleroutes_k0': data.acceptRoutes = false; break;
+            case 'start_tailscaleroutes_1_123456789abc_1': data.acceptRoutes = true; Object.assign(data,subnetData([lanCIDR])); break;
+            case 'start_tailscaleroutes_0': data.acceptRoutes = false; break;
         }
         return {json:async () => ({run_service:action})};
     };
@@ -217,24 +224,24 @@ async function testRouting() {
     ctx.window.confirm = () => false;
     await pause.onclick();
     assert.deepEqual(actions, []);
-    lan.checked = accept.checked = true;
-    lan.onchange(); accept.onchange();
+    box().checked = accept.checked = true;
+    box().onchange(); accept.onchange();
     await ctx.refreshTailscaleStatus();
-    assert(!apply.disabled && accept.checked && lan.checked);
+    assert(!apply.disabled && accept.checked && box().checked);
     await apply.onclick();
-    assert(apply.disabled && accept.checked && lan.checked);
+    assert(apply.disabled && accept.checked && box().checked);
     ctx.window.confirm = () => true;
     await pause.onclick();
     assert.equal(fields['ts-status'].textContent, 'Paused');
     assert(pause.value === 'Resume' && !fields['ts-unregister'].hidden);
-    assert(accept.disabled && lan.disabled && accept.checked && lan.checked);
+    assert(accept.disabled && box().disabled && accept.checked && box().checked);
     await pause.onclick();
-    assert(!accept.disabled && !lan.disabled && accept.checked && lan.checked);
+    assert(!accept.disabled && !box().disabled && accept.checked && box().checked);
     accept.checked = false; accept.onchange();
     await apply.onclick();
-    assert(lan.checked && !accept.checked && apply.disabled);
-    assert.deepEqual(actions, ['start_tailscaleroutes_11_192_168_1_0_24',
-        'start_tailscalepause', 'start_tailscaleresume', 'start_tailscaleroutes_k0']);
+    assert(box().checked && !accept.checked && apply.disabled);
+    assert.deepEqual(actions, ['start_tailscaleroutes_1_123456789abc_1',
+        'start_tailscalepause', 'start_tailscaleresume', 'start_tailscaleroutes_0']);
     const enable = fields['ts-enable'];
     assert(enable.hidden);
     await ctx.refreshTailscaleStatus({...data, forwardingDisabled:['IPv6']});
@@ -248,31 +255,65 @@ async function testRouting() {
     ctx.window.confirm = () => true;
     await enable.onclick();
     assert.equal(actions[4], 'start_tailscalefwd_192_168_1_0_24');
-    assert(enable.hidden && lan.checked && !accept.checked);
+    assert(enable.hidden && box().checked && !accept.checked);
     await ctx.refreshTailscaleStatus({...data, acceptRoutes:null});
     assert(accept.disabled && apply.disabled);
     await ctx.refreshTailscaleStatus({...data, state:'NoState', online:false});
     assert(!pause.hidden && pause.value === 'Pause' && fields['ts-unregister'].hidden);
 }
+async function testSubnetChoices() {
+    const {ctx, fields, data, box} = await reload(null);
+    const wan = '10.0.0.0/8', old = 'fd00::/64';
+    const apply = fields['ts-apply'];
+    Object.assign(data, {state:'Running', acceptRoutes:true, routes:[wan,old,'0.0.0.0/0','::/0']});
+    data.choices.push({kind:'WAN',cidr:wan,selected:true},{kind:'',cidr:old,selected:true});
+    await ctx.refreshTailscaleStatus();
+    assert(!box().checked && box(1).checked && box(2).checked && apply.disabled);
+    assert.match(fields['ts-subnets'].children[2].children[2].textContent, /Not detected/);
+    box(2).checked = false;
+    box(2).onchange();
+    await ctx.refreshTailscaleStatus();
+    assert(!apply.disabled && !box(2).checked);
+    ctx.URLSearchParams = URLSearchParams;
+    ctx.setTimeout = fn => fn();
+    const fetch = ctx.fetch, actions = [];
+    ctx.fetch = async (path, options) => {
+        if (path !== '/applyapp.cgi') return fetch(path,options);
+        const action = options.body.get('rc_service');
+        actions.push(action);
+        data.choices.pop();
+        data.routes = data.routes.filter(route => route !== old);
+        return {json:async () => ({run_service:action})};
+    };
+    await apply.onclick();
+    assert.deepEqual(actions,['start_tailscaleroutes_k_123456789abc_010']);
+    assert.equal(fields['ts-subnets'].children.length,2);
+    assert(apply.disabled && box(1).checked);
+    box().checked = true;
+    box().onchange();
+    data.choices[0].cidr = '192.168.50.0/24';
+    await ctx.refreshTailscaleStatus();
+    assert(!box().checked && apply.disabled);
+}
 async function testControls() {
-    const {ctx, fields, data} = await reload(null);
-    Object.assign(data, {state:'Running', online:true, warnings:['First', 'Second']});
+    const {ctx, fields, data, box} = await reload(null);
+    Object.assign(data, {state:'Running', online:true, acceptRoutes:false, warnings:['First', 'Second']});
     await ctx.refreshTailscaleStatus();
     assert(fields['ts-health-empty'].hidden && !fields['ts-health-list'].hidden);
     assert.equal(fields['ts-warnings'].textContent, '2 active');
     assert.equal(fields['ts-details'].textContent, data.warnings.join('\n'));
-    const box = fields['ts-advertise'], apply = fields['ts-apply'], note = fields['ts-route-note'];
+    const apply = fields['ts-apply'], note = fields['ts-route-note'];
     for (const [advertised, allowed] of [[true,false], [true,null], [true,true], [false,false]]) {
-        ctx.configureLAN({...data, routes:advertised ? [data.subnet] : [], lanAllowed:allowed});
-        assert.equal(box.checked, advertised);
+        ctx.configureSubnets({...data, ...subnetData(advertised ? [lanCIDR] : []), unapproved:allowed === null ? null : (allowed ? [] : [lanCIDR])});
+        assert.equal(box().checked, advertised);
         assert.equal(note.className === 'warning', advertised && allowed === false);
         assert.equal(Boolean(note.textContent), advertised && allowed !== true);
         assert(apply.disabled);
-        box.checked = !advertised;
-        box.onchange();
+        box().checked = !advertised;
+        box().onchange();
         assert(!apply.disabled);
-        box.checked = advertised;
-        box.onchange();
+        box().checked = advertised;
+        box().onchange();
         assert(apply.disabled);
     }
     const actions = [], fetch = ctx.fetch;
@@ -288,11 +329,11 @@ async function testControls() {
     ctx.window.confirm = () => false;
     await ctx.changeConnection('logout');
     assert.deepEqual(actions, []);
-    assert(!fields['ts-unregister'].hidden && !box.disabled);
+    assert(!fields['ts-unregister'].hidden && !box().disabled);
     ctx.window.confirm = () => true;
     await ctx.changeConnection('logout');
     assert.deepEqual(actions, ['start_tailscalelogout']);
-    assert(box.disabled);
+    assert(box().disabled);
     assert(!fields['ts-health-empty'].hidden && fields['ts-health-list'].hidden);
     assert.equal(fields['ts-health-empty'].textContent, 'None');
     assert.equal(fields['ts-details'].textContent, '');
@@ -312,6 +353,7 @@ async function testControls() {
 (async () => {
     await testControls();
     await testRouting();
+    await testSubnetChoices();
     await testPageLoad();
     await testRefresh();
     const until = Date.now()/1000 + 45;

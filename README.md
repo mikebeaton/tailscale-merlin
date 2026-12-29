@@ -37,11 +37,15 @@ If you remove the router in **Tailscale Admin** instead, **Register** asks wheth
 
 Kept routes will be advertised to **whichever tailnet you join**. They may already be approved or be approved automatically. If you leave the box unticked, the router clears all advertisements before sign-in, even if you subsequently cancel sign-in.
 
-## Optional LAN access
+## Optional subnet routing
 
-In **Advanced Settings → Tailscale**, tick **Advertise LAN** beside the subnet you want to share and click **Apply**. In **Tailscale Admin**, find the router and approve the route under **Edit route settings** unless your tailnet approves it automatically. Test from your phone using mobile data and Tailscale.
+In **Advanced Settings → Tailscale**, tick **Advertise LAN** to share your local network, then click **Apply**. In **Tailscale Admin**, find the router and approve the route under **Edit route settings** unless your tailnet approves it automatically. Test from your phone using mobile data and Tailscale.
 
-Untick the box and click **Apply** to withdraw that subnet. This preserves other advertised routes. The checkbox is available when Merlin can identify a single directly connected IPv4 LAN subnet. In Media Bridge mode, advertising the LAN also enables system-wide IPv4 forwarding.
+**Subnet routing** also lists connected WAN subnets and active IPv4 static routes configured in Merlin. Only advertise networks you intend to share. For example, if the ASUS sits behind another home router, its WAN subnet can include devices on that router’s LAN.
+
+Untick a subnet and click **Apply** to withdraw it. If a previously advertised network is no longer detected, it stays ticked and marked **Not detected** until you withdraw it. This also lets you remove advertisements added through the CLI. These checkboxes don’t change exit-node settings.
+
+In Media Bridge mode, advertising the LAN also enables system-wide IPv4 forwarding.
 
 To use subnets shared by other Tailscale devices, tick **Accept routes advertised by other nodes** and click **Apply**. You can change this setting and **Advertise LAN** together. If two routers advertise the same LAN for [failover](https://tailscale.com/docs/how-to/set-up-high-availability), leave route acceptance off on both so neither sends local traffic through the other.
 

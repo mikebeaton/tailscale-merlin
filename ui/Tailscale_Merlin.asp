@@ -32,6 +32,7 @@
 #ts #ts-register, #ts #ts-pause, #ts #ts-unregister {margin-left:12px; min-width:100px}
 #ts #ts-details {margin:6px 0 0; line-height:1.4; white-space:pre-line; overflow-wrap:anywhere}
 #ts #ts-join-note:not(:empty) {display:block; margin-top:5px}
+#ts-subnets label {display:block; line-height:1.8}
 #ts #ts-enable {margin-left:10px; min-width:80px}
 #ts #ts-apply:disabled {background:#384246; color:#a6afb2; text-shadow:none; cursor:default}
 #ts #ts-route-note:not(:empty), #ts #ts-accept-note:not(:empty) {margin-top:5px; line-height:1.4}
@@ -73,6 +74,7 @@ async function requestService(action, signal) {
 }
 let savedRoutes = [];
 let detectedLAN = '';
+let subnetBoxes = [];
 let routeKey = '';
 let pendingLogin = null;
 let expiryTimer;
@@ -204,8 +206,8 @@ async function startRegistration(choice, reviewed) {
 }
 // Merlin queues the request. Wait for the daemon's snapshot to confirm it.
 async function applyChange(action, note, message, done) {
-    const controls = ['pause','unregister','apply','advertise','accept','enable']
-        .map(id => document.getElementById('ts-' + id));
+    const controls = ['pause','unregister','apply','accept','enable']
+        .map(id => document.getElementById('ts-' + id)).concat(subnetBoxes);
     if (document.getElementById('ts-pause').disabled || document.getElementById('ts-refresh').disabled) return;
     clearTimeout(statusTimer);
     const enabled = controls.filter(control => !control.disabled);
@@ -234,58 +236,80 @@ function changeConnection(action) {
     return applyChange('start_tailscale' + action, document.getElementById('ts-join-note'),
         message[action], data => states[action].includes(data.state));
 }
-function configureLAN(data) {
+function configureSubnets(data) {
     clearTimeout(statusTimer);
-    const box = document.getElementById('ts-advertise');
+    const list = document.getElementById('ts-subnets');
     const accept = document.getElementById('ts-accept');
     const apply = document.getElementById('ts-apply');
     const note = document.getElementById('ts-route-note');
     const result = document.getElementById('ts-apply-note');
-    const subnet = data.subnet || '';
-    const valid = /^\d{1,3}(\.\d{1,3}){3}\/\d{1,2}$/.test(subnet);
-    const enabled = data.routes.includes(subnet);
     const running = data.state === 'Running';
     const known = typeof data.acceptRoutes === 'boolean';
-    // Keep an unsaved edit across refreshes, but never transfer it to a new LAN.
-    function configure(input, value, available, same = true) {
-        const edited = !input.disabled && input.checked !== input.defaultChecked;
-        input.disabled = !running || !available;
-        if (input.disabled || !same || !edited) input.checked = value;
-        input.defaultChecked = value;
-    }
-    configure(box, enabled, valid, detectedLAN === subnet);
-    configure(accept, data.acceptRoutes === true, known);
-    detectedLAN = valid ? subnet : '';
-    document.getElementById('ts-subnet').textContent = detectedLAN;
+    const choices = data.choices || [];
+    const lans = choices.filter(c => c.kind === 'LAN' && !c.cidr.includes(':'));
+    detectedLAN = lans.length === 1 ? lans[0].cidr : '';
+    // Carry edits across a refresh by network and source, never by row number.
+    const edited = box => !box.disabled && box.checked !== box.defaultChecked;
+    const pending = new Map(subnetBoxes.filter(edited).map(box => [box.value, box.checked]));
+    const keepAccept = edited(accept);
+    accept.disabled = !running || !known;
+    if (accept.disabled || !keepAccept) accept.checked = data.acceptRoutes === true;
+    accept.defaultChecked = data.acceptRoutes === true;
+    accept.onchange = changed;
     document.getElementById('ts-accept-note').textContent = !known && running ? 'Route preference unavailable.' : '';
-    note.className = '';
-    note.textContent = !valid && running ? 'Could not identify a single LAN subnet.' : '';
-    const flag = input => input.disabled || input.checked === input.defaultChecked ? 'k' : (input.checked ? '1' : '0');
-    box.onchange = accept.onchange = () => {
+    list.replaceChildren();
+    subnetBoxes = choices.map(({cidr, kind, selected}) => {
+        const label = document.createElement('label');
+        const box = document.createElement('input');
+        box.type = 'checkbox';
+        box.value = kind + ':' + cidr;
+        box.disabled = !running || !known || !data.choiceKey;
+        box.defaultChecked = selected;
+        box.checked = !box.disabled && pending.has(box.value) ? pending.get(box.value) : selected;
+        box.onchange = changed;
+        const name = kind === 'Static' ? 'static route' : kind;
+        label.append(box, ' Advertise ' + (name ? name + ' ' : '') + cidr);
+        if (!kind) {
+            const warning = document.createElement('span');
+            warning.className = 'warning';
+            warning.textContent = ' · Not detected';
+            label.append(warning);
+        }
+        list.append(label);
+        return box;
+    });
+    const flag = () => !edited(accept) ? 'k' : (accept.checked ? '1' : '0');
+    function changed() {
         result.textContent = '';
-        apply.disabled = flag(box) === 'k' && flag(accept) === 'k';
-    };
-    box.onchange();
+        apply.disabled = flag() === 'k' && !subnetBoxes.some(edited);
+    }
+    changed();
     apply.onclick = () => {
         if (apply.disabled) return;
-        const lan = flag(box), peer = flag(accept);
-        const event = 'start_tailscaleroutes_' + lan + peer + (lan === 'k' ? '' : '_' + subnet.replace(/[./]/g, '_'));
+        const peer = flag();
+        const advertise = subnetBoxes.some(edited);
+        const bits = subnetBoxes.map(box => box.checked ? '1' : '0').join('');
+        const event = 'start_tailscaleroutes_' + peer + (advertise ? '_' + data.choiceKey + '_' + bits : '');
+        if (event.length > 255) {
+            result.textContent = 'Too many subnets for a Merlin service request.';
+            return;
+        }
         return applyChange(event, result, 'Applying…', snapshot =>
-            snapshot.state === 'Running' &&
-            (lan === 'k' || (snapshot.subnet === subnet && snapshot.routes.includes(subnet) === (lan === '1'))) &&
+            snapshot.state === 'Running' && typeof snapshot.acceptRoutes === 'boolean' &&
+            (!advertise || choices.every((c,i) => snapshot.routes.includes(c.cidr) === (bits[i] === '1'))) &&
             (peer === 'k' || snapshot.acceptRoutes === (peer === '1')));
     };
-    if (data.state === 'Running' && valid && enabled && data.lanAllowed !== true) {
-        if (data.lanAllowed === false) {
+    note.className = '';
+    note.textContent = !choices.length && running && known ? 'No subnets detected.' : '';
+    if (running && choices.some(c => c.selected) && (!data.unapproved || data.unapproved.length)) {
+        if (data.unapproved) {
             note.className = 'warning';
-            note.textContent = 'LAN advertised but not yet allowed. Check route approval for this device in Tailscale Admin. Changes may take a few minutes to arrive.';
+            const what = data.unapproved.length === 1 && data.unapproved[0] === detectedLAN ? 'LAN' : data.unapproved.join(', ');
+            note.textContent = what + ' advertised but not yet allowed. Check route approval for this device in Tailscale Admin. Changes may take a few minutes to arrive.';
         } else {
             note.textContent = 'Approval status unknown.';
         }
-        // Pick up approval from the next status snapshot without undoing an edit.
-        statusTimer = setTimeout(() => {
-            if (!box.disabled && box.checked === enabled) refreshTailscaleStatus();
-        }, 15000);
+        statusTimer = setTimeout(() => refreshTailscaleStatus(), 15000);
     }
 }
 function snapshotDate(seconds) {
@@ -348,7 +372,7 @@ function refreshTailscaleStatus(snapshot) {
             get('refresh-note').textContent = '';
             savedRoutes = data.routes;
             routeKey = data.routeKey || '';
-            configureLAN(data);
+            configureSubnets(data);
             const running = data.state === 'Running';
             const online = running && data.online;
             const paused = data.state === 'Stopped';
@@ -379,9 +403,9 @@ function refreshTailscaleStatus(snapshot) {
                 data.forwardingDisabled?.includes('IPv4'));
             get('enable').onclick = () => {
                 if (!window.confirm('Enable IPv4 forwarding system-wide on this router?')) return;
-                const event = 'start_tailscalefwd_' + data.subnet.replace(/[./]/g, '_');
+                const event = 'start_tailscalefwd_' + detectedLAN.replace(/[./]/g, '_');
                 return applyChange(event, get('apply-note'), 'Enabling IPv4 forwarding…', snapshot =>
-                    snapshot.state === 'Running' && snapshot.routes.includes(data.subnet) &&
+                    snapshot.state === 'Running' && snapshot.routes.includes(detectedLAN) &&
                     Array.isArray(snapshot.forwardingDisabled) && !snapshot.forwardingDisabled.includes('IPv4'));
             };
             const register = get('register');
@@ -403,7 +427,8 @@ function refreshTailscaleStatus(snapshot) {
         }).catch(() => {
             get('enable').hidden = get('register').hidden = get('pause').hidden = get('unregister').hidden = true;
             showWarnings(null);
-            get('advertise').disabled = get('accept').disabled = true;
+            subnetBoxes.forEach(box => box.disabled = true);
+            get('accept').disabled = true;
             get('apply').disabled = true;
             setLogin(null);
             get('time').textContent = 'Status as of: n/a';
@@ -508,8 +533,8 @@ function refreshTailscaleStatus(snapshot) {
             <span id="ts-routes">—</span><span id="ts-forwarding" class="warning"></span>
             <input type="button" id="ts-enable" class="button_gen" value="Enable" title="Enable IPv4 forwarding" hidden>
         </td></tr>
-        <tr><th>LAN Subnet routing</th><td>
-            <label><input type="checkbox" id="ts-advertise" disabled> Advertise LAN <span id="ts-subnet" style="color:inherit"></span></label>
+        <tr><th>Subnet routing</th><td>
+            <div id="ts-subnets"></div>
             <div id="ts-route-note" role="status"></div>
         </td></tr>
         <tr><th>Remote subnets</th><td>
