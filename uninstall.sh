@@ -108,7 +108,7 @@ uninstall() {
         fi
     done
     clean_state
-    rm -f "$state/current" "$state/current.new" "$state/forward-lan" "$state/tailscaled.state" \
+    rm -f "$state/current" "$state/current.new" "$state/last-check" "$state/forward-lan" "$state/tailscaled.state" \
         "$state/derpmap.cached.json" "$state/tailscaled.log.conf" "$state/tailscaled.log1.txt" "$state/tailscaled.log2.txt"
     rm -f "$addon/Tailscale_Merlin.asp" "$addon/ui.sh" "$addon/hooks.sh" "$addon/uninstall.sh" "$service"
     for dir in "$base" "$state" "$addon"; do

@@ -66,12 +66,19 @@ report '["old"]'
 if online_warnings "$t/wrong-slot"; then exit 1; fi
 
 # Neither a no-op nor a rejected update should interrupt the running service.
+touch -t 202001010000 "$state/current"
+installed=$(date -r "$state/current" +%s)
 export mode=unchanged
 update
+[ -f "$state/last-check" ]
+[ "$(date -r "$state/current" +%s)" = "$installed" ]
+touch -t 202001020000 "$state/last-check"
+checked=$(date -r "$state/last-check" +%s)
 [ ! -s "$run/events" ]
 mode=fail
 if (update) 2> "$run/error"; then exit 1; fi
 grep -q 'Update failed:' "$run/error"
+[ "$(date -r "$state/last-check" +%s)" = "$checked" ]
 [ ! -s "$run/events" ]
 cmp "$run/original" "$state/current"
 
@@ -80,6 +87,7 @@ mode=upgrade
 echo '{"BackendState":"Running","Self":{"Online":true},"Health":["old","new"]}' > "$base/b.report"
 if (update) 2> "$run/error"; then exit 1; fi
 grep -q 'previous version restored' "$run/error"
+[ "$(date -r "$state/current" +%s)" = "$installed" ]
 printf 'stop\nb\nstop\na\n' | cmp - "$run/events"
 [ "$(cat "$run/exe")" = "$active/tailscaled" ]
 cmp "$run/original" "$state/current"
@@ -91,3 +99,4 @@ update
 [ "$(cat "$run/exe")" = "$base/b/tailscaled" ]
 grep -Fxq upgraded "$base/b/tailscaled"
 manifest b | cmp - "$state/current"
+[ "$(date -r "$state/current" +%s)" -gt "$installed" ]

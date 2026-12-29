@@ -194,6 +194,14 @@ async function testControls() {
     await completed.ctx.refreshStatus();
     assert(completed.fields['ts-register'].hidden);
     assert.equal(completed.fields['ts-join-note'].textContent, '');
+    assert.equal(completed.fields['ts-checked'].textContent, 'n/a');
+    assert.equal(completed.fields['ts-updated'].textContent, 'n/a');
+    completed.data.lastChecked = 1798516800;
+    completed.data.lastUpdated = 1798503929;
+    await completed.ctx.refreshStatus();
+    assert.match(completed.fields['ts-checked'].textContent, /Dec 2026/);
+    assert.match(completed.fields['ts-updated'].textContent, /Dec 2026/);
+    assert.notEqual(completed.fields['ts-checked'].textContent, completed.fields['ts-updated'].textContent);
     assert.equal(completed.fields['ts-ip6'].textContent, '—');
     completed.data.ip6 = 'fd7a:115c:a1e0::1';
     for (const [state, text] of [['active', completed.data.ip6], ['inactive', 'Assigned but not active'],

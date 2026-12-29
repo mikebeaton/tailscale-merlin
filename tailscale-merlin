@@ -168,6 +168,8 @@ update() {
     mkdir "$candidate"
     ln "$active/tailscale" "$active/tailscaled" "$candidate/"
     XDG_CACHE_HOME=$candidate "$candidate/tailscale" update --yes --track=stable >"$run/update.log" 2>&1 || fail "Update failed: see $run/update.log"
+    # A successful check need not change the installed version.
+    touch "$state/last-check" || log 'Could not record update check time'
     if cmp -s "$active/tailscaled" "$candidate/tailscaled" && cmp -s "$active/tailscale" "$candidate/tailscale"; then
         log 'Already up to date'; return
     fi

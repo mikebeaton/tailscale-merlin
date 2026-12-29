@@ -51,7 +51,7 @@ chmod +x "$t/bin/service"
 export T=$t
 sed -e 's@/jffs/scripts/tailscale-merlin@$T/bin/service@g' \
     -e 's@/var/run/tailscale-merlin@$T/run@g' -e 's@/www/user@$T/web@g' \
-    -e 's@/jffs/tailscale/forward-lan@$T/forward-lan@g' -e 's@/proc/sys/net/ipv4/ip_forward@$T/ipv4@g' \
+    -e 's@/jffs/tailscale/@$T/@g' -e 's@/proc/sys/net/ipv4/ip_forward@$T/ipv4@g' \
     -e 's@/proc/sys/net/ipv6/conf/@$T/conf/@g' \
     -e '/^case ${1:-} in/,$d' ui/ui.sh > "$t/test"
 cat >> "$t/test" <<'MOCK'
@@ -90,9 +90,13 @@ api() {
 echo '{"AdvertiseRoutes":null,"secret":"private"}' > "$T/prefs"
 : > "$T/net"
 echo NeedsLogin > "$T/state"
+touch "$T/current"
 ready
 [ ! -e "$T/calls" ] && [ ! -e "$web/tailscale-register.asp" ] || exit 1
-jq -e '.state == "NeedsLogin" and .warnings == []' "$web/tailscale-merlin.asp" >/dev/null
+jq -e '.state == "NeedsLogin" and .warnings == [] and .lastChecked == null and .lastUpdated > 0' "$web/tailscale-merlin.asp" >/dev/null
+touch "$T/last-check"
+status
+jq -e --argjson checked "$(date -r "$T/last-check" +%s)" '.lastChecked == $checked' "$web/tailscale-merlin.asp" >/dev/null
 (setup n1)
 jq -e '.url == "https://login.tailscale.com/a/test-only" and .until > now' "$T/link" >/dev/null
 [ ! -e "$web/tailscale-register.asp" ]

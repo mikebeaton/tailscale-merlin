@@ -126,7 +126,7 @@ cmp "$root/after" "$scripts/unmount"
 echo client > "$base/a/tailscale"
 mkdir "$base/b"
 echo alternate > "$base/b/tailscaled"
-touch "$base/unrelated" "$state/received" "$web/user1.asp"
+touch "$base/unrelated" "$state/last-check" "$state/received" "$web/user1.asp"
 # A second add-on modified the shared menu after us.
 echo '// other add-on' >> "$menu"
 { cat "$root/stock"; echo '// other add-on'; } > "$root/expected"
@@ -149,7 +149,7 @@ cmp "$root/expected" "$menu"
 cmp "$root/expected" "$root/tmp/menuTree.js"
 [ "$(cat "$forward")" = 0 ]
 [ -L "$state/profile-data/dead" ]
-for f in "$profile" "$state/dns-cache" "$state/files/empty" "$run/forwarding" "$service" "$addon" "$base/a" "$base/b" "$state/current" "$state/tailscaled.state" \
+for f in "$profile" "$state/dns-cache" "$state/files/empty" "$run/forwarding" "$service" "$addon" "$base/a" "$base/b" "$state/current" "$state/last-check" "$state/tailscaled.state" \
          "$web/Tailscale_Merlin.asp" "$web/tailscale-merlin.asp" "$scripts/services-start" \
          "$scripts/services-stop" "$scripts/service-event-end"; do
     [ ! -e "$f" ] && [ ! -L "$f" ] || exit 1

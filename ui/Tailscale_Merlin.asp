@@ -19,7 +19,8 @@
 #ts-status {font-weight:bold}
 #ts-status::before {content:""; display:inline-block; width:9px; height:9px; border-radius:50%; background:currentColor; margin-right:7px}
 #ts-status.online {color:#a6f2c0}
-#ts-routes {color:inherit}
+#ts-routes, #ts-version {color:inherit}
+#ts .update-time {color:#e0e6e9; white-space:nowrap}
 #ts .warning {color:#ffdb8a; font-weight:bold}
 #ts .links {margin:14px 5px 0; padding-left:20px; list-style:disc; line-height:2.2}
 #ts .links a {display:inline-block; min-width:150px; font:inherit; font-weight:bolder; color:#fff; text-decoration:underline}
@@ -254,6 +255,12 @@ function configureLAN(data) {
         note.textContent = 'Change not confirmed. Reload to check the current routes.';
     };
 }
+function updateTime(seconds) {
+    if (!seconds) return 'n/a';
+    return new Date(seconds * 1000).toLocaleString('en-GB', {
+        day:'numeric', month:'short', year:'numeric', hour:'2-digit', minute:'2-digit'
+    });
+}
 function refreshStatus() {
     const get = id => document.getElementById('ts-' + id);
     const showWarnings = warnings => {
@@ -269,7 +276,7 @@ function refreshStatus() {
     return fetch('/user/tailscale-merlin.asp', {cache: 'no-store'})
         .then(response => response.json()).then(async data => {
             const time = new Date(data.time * 1000);
-            get('time').textContent = 'Last checked: ' + time.toLocaleTimeString();
+            get('time').textContent = 'Status as of: ' + time.toLocaleTimeString();
             if (Date.now() - time > 180000) throw Error('Stale status');
             savedRoutes = data.routes;
             routeKey = data.routeKey || '';
@@ -284,6 +291,8 @@ function refreshStatus() {
             showWarnings(data.state === 'Unavailable' ? null : data.warnings);
             get('unregister').hidden = !running && data.state !== 'Stopped';
             get('version').textContent = data.version || '—';
+            get('checked').textContent = updateTime(data.lastChecked);
+            get('updated').textContent = updateTime(data.lastUpdated);
             get('ip').textContent = data.ip || '—';
             const ipv6 = {routerDisabled:data.mediaBridge ? 'IPv6 disabled on router in Media Bridge mode' : 'IPv6 disabled on router',
                 disabled:'IPv6 disabled on Tailscale interface',
@@ -404,7 +413,11 @@ function refreshStatus() {
             <input type="button" id="ts-apply" class="button_gen" value="Apply" hidden>
             <div id="ts-route-note" role="status"></div>
         </td></tr>
-        <tr><th>Tailscale Version</th><td id="ts-version">—</td></tr>
+        <tr><th>Tailscale Version</th><td>
+            <span id="ts-version">—</span>
+            <span class="update-time">- Last checked: <time id="ts-checked">n/a</time></span>
+            <span class="update-time">- Last updated: <time id="ts-updated">n/a</time></span>
+        </td></tr>
     </table>
     <ul class="formfontdesc links">
         <li><a href="https://login.tailscale.com/admin/machines" target="_blank" rel="noopener noreferrer">Tailscale Admin</a> Manage devices and approve routes.</li>

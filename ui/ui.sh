@@ -114,6 +114,10 @@ advertised_routes() {
 route_key() {
     if [ "$1" != '[]' ]; then printf '%s' "$1" | openssl dgst -sha256 -r | cut -c1-12; fi
 }
+# The active manifest is replaced on installation and after a successful upgrade.
+file_time() {
+    date -r "$1" +%s 2>/dev/null || echo null
+}
 status() {
     routes=$(advertised_routes) || routes='[]'
     v4=$(cat /proc/sys/net/ipv4/ip_forward 2>/dev/null || :)
@@ -135,6 +139,7 @@ status() {
     fi
     # Escape markup in health messages before serving the JSON as an ASP file.
     api 'status?peers=false' | jq -re --arg subnet "$(lan_subnet)" --arg v4 "$v4" --arg v6 "$v6" \
+        --argjson checked "$(file_time /jffs/tailscale/last-check)" --argjson updated "$(file_time /jffs/tailscale/current)" \
         --arg tunnel6 "$tunnel6" --argjson bridge "$bridge" \
         --argjson routes "$routes" --arg routeKey "$(route_key "$routes")" '
         . as $s |
@@ -142,6 +147,7 @@ status() {
         ($ip6 != null and ($tunnel6 | split("\n") | index($ip6)) != null) as $active6 |
         {time: now | floor,
          state: ($s.BackendState // "Unavailable"), online: ($s.Self.Online == true),
+         lastChecked: $checked, lastUpdated: $updated,
          version: ($s.Version // "" | split("-")[0]),
          warnings: [$s.Health[]? | strings |
              select($s.BackendState != "NeedsLogin" or . != "Tailscale is stopped.") |
