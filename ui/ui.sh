@@ -108,8 +108,13 @@ lan_subnet() {
 }
 # Bind a registration choice to the exact list shown, without accepting routes
 # from the browser. The short digest detects a changed list, not authorisation.
+route_prefs() {
+    api prefs | jq -ce 'select(has("AdvertiseRoutes")) |
+        {routes: ((.AdvertiseRoutes // []) | sort), acceptRoutes: .RouteAll}'
+}
 advertised_routes() {
-    api prefs | jq -ce 'select(has("AdvertiseRoutes")) | (.AdvertiseRoutes // []) | sort'
+    prefs=$(route_prefs) || return 1
+    printf '%s' "$prefs" | jq -ce '.routes'
 }
 route_key() {
     if [ "$1" != '[]' ]; then printf '%s' "$1" | openssl dgst -sha256 -r | cut -c1-12; fi
@@ -118,8 +123,15 @@ route_key() {
 file_time() {
     date -r "$1" +%s 2>/dev/null || echo null
 }
+# A saved node key permits stopping even before control confirms registration.
+connection_status() {
+    api 'status?peers=false' | jq -c '.canPause = (.BackendState == "Running" or
+        .BackendState == "Starting" or .BackendState == "NeedsMachineAuth" or
+        (.BackendState == "NoState" and .HaveNodeKey == true))'
+}
 status() {
-    routes=$(advertised_routes) || routes='[]'
+    prefs=$(route_prefs) || prefs='{"routes":[],"acceptRoutes":null}'
+    routes=$(printf '%s' "$prefs" | jq -c '.routes')
     v4=$(cat /proc/sys/net/ipv4/ip_forward 2>/dev/null || :)
     v6=$(cat /proc/sys/net/ipv6/conf/all/forwarding 2>/dev/null || :)
     bridge=false
@@ -138,26 +150,26 @@ status() {
         tunnel6=unknown
     fi
     # Escape markup in health messages before serving the JSON as an ASP file.
-    api 'status?peers=false' | jq -re --arg subnet "$(lan_subnet)" --arg v4 "$v4" --arg v6 "$v6" \
+    connection_status | jq -re --arg subnet "$(lan_subnet)" --arg v4 "$v4" --arg v6 "$v6" \
         --argjson checked "$(file_time /jffs/tailscale/last-check)" --argjson updated "$(file_time /jffs/tailscale/current)" \
         --arg tunnel6 "$tunnel6" --argjson bridge "$bridge" \
-        --argjson routes "$routes" --arg routeKey "$(route_key "$routes")" '
-        . as $s |
+        --argjson prefs "$prefs" --arg routeKey "$(route_key "$routes")" '
+        . as $s | $prefs.routes as $routes |
         ([$s.TailscaleIPs[]? | select(contains(":"))][0]) as $ip6 |
         ($ip6 != null and ($tunnel6 | split("\n") | index($ip6)) != null) as $active6 |
         {time: now,
-         state: ($s.BackendState // "Unavailable"), online: ($s.Self.Online == true),
+         state: ($s.BackendState // "Unavailable"), online: ($s.Self.Online == true), canPause: $s.canPause,
          lastChecked: $checked, lastUpdated: $updated,
          version: ($s.Version // "" | split("-")[0]),
          warnings: [$s.Health[]? | strings |
-             select($s.BackendState != "NeedsLogin" or . != "Tailscale is stopped.") |
+             select(. != "Tailscale is stopped." or ($s.BackendState != "NeedsLogin" and $s.BackendState != "Stopped")) |
              gsub("https://login[.]tailscale[.]com/a/[^[:space:]]+"; "[sign-in link]")],
          ip: ([$s.TailscaleIPs[]? | select(contains(":") | not)][0]),
          ip6: (if $active6 then $ip6 else null end),
          mediaBridge: $bridge,
          ip6State: (if $tunnel6 == "routerDisabled" or $tunnel6 == "disabled" or $tunnel6 == "unknown" then $tunnel6
              elif $active6 then "active" elif $ip6 then "inactive" else null end),
-         subnet: $subnet, routes: $routes, routeKey: $routeKey,
+         subnet: $subnet, routes: $routes, routeKey: $routeKey, acceptRoutes: $prefs.acceptRoutes,
          lanAllowed: (if $s.BackendState == "Running" and $s.Self.Online == true and
              $subnet != "" and ($routes | index($subnet) != null) and
              ($s.Self.AllowedIPs | type == "array" and length > 0)
@@ -185,16 +197,31 @@ route() {
     run=/var/run/tailscale-merlin
     exec 7>"$run/route.lock"
     flock -x 7
-    subnet=$(lan_subnet)
-    [ -n "$subnet" ] && [ "$2" = "tailscalelan_$(echo "$subnet" | tr './' '__')" ] || exit 1
-    api 'status?peers=false' | jq -e '.BackendState=="Running"' >/dev/null
-    routes=$(api prefs | jq -er --arg lan "$subnet" --arg action "$1" '
-        select(has("AdvertiseRoutes")) | (.AdvertiseRoutes // []) |
-        map(select(. != $lan and . != "0.0.0.0/0" and . != "::/0")) |
-        if $action=="start" then . + [$lan] else . end | join(",")')
-    /jffs/scripts/tailscale-merlin cli set --advertise-routes="$routes"
-    if media_bridge; then
-        if [ "$1" = start ]; then
+    api 'status?peers=false' | jq -e '.BackendState=="Running"' >/dev/null || exit 1
+    # The two flags are Advertise LAN and Accept routes: 1 on, 0 off, k keep.
+    # A LAN change must also identify the subnet shown when Apply was clicked.
+    request=$1
+    flags=${request%%_*}
+    set --
+    case $flags in
+        [01][01k])
+            subnet=$(lan_subnet)
+            [ -n "$subnet" ] && [ "$request" = "${flags}_$(echo "$subnet" | tr './' '__')" ] || exit 1
+            routes=$(api prefs | jq -er --arg lan "$subnet" --arg advertise "${flags%?}" '
+                select(has("AdvertiseRoutes")) | (.AdvertiseRoutes // []) |
+                map(select(. != $lan and . != "0.0.0.0/0" and . != "::/0")) |
+                if $advertise=="1" then . + [$lan] else . end | join(",")') || exit 1
+            set -- "--advertise-routes=$routes";;
+        k[01]) [ "$request" = "$flags" ] || exit 1;;
+        *) exit 1;;
+    esac
+    case $flags in
+        ?1) set -- "$@" --accept-routes=true;;
+        ?0) set -- "$@" --accept-routes=false;;
+    esac
+    /jffs/scripts/tailscale-merlin cli set "$@" || exit 1
+    if [ "${flags%?}" != k ] && media_bridge; then
+        if [ "${flags%?}" = 1 ]; then
             touch /jffs/tailscale/forward-lan
             if [ "$(cat /proc/sys/net/ipv4/ip_forward)" = 0 ]; then
                 echo 1 > /proc/sys/net/ipv4/ip_forward
@@ -204,6 +231,39 @@ route() {
             release_forwarding
         fi
     fi
+    status
+}
+
+# Change just WantRunning, as in tailscale down and a bare up on a registered
+# profile. Don't wait indefinitely for a connection or initiate a fresh login.
+connection() {
+    run=/var/run/tailscale-merlin
+    exec 7>"$run/route.lock"
+    flock -x 7
+    state=$(connection_status | jq -r 'if .canPause then "Active" else .BackendState end')
+    case $1:$state in
+        pause:Active) want=false;;
+        resume:Stopped) want=true;;
+        *) status; exit 1;;
+    esac
+    if ! curl -qfs --max-time 5 --unix-socket /var/run/tailscale/tailscaled.sock \
+        -X PATCH -H 'Content-Type: application/json' -d "{\"WantRunningSet\":true,\"WantRunning\":$want}" \
+        http://local-tailscaled.sock/localapi/v0/prefs >/dev/null; then
+        logger -t TailscaleUpdate "Could not $1 Tailscale"
+        status
+        exit 1
+    fi
+    flock -u 7
+    # Resuming can briefly leave the backend in Starting. Refresh the snapshot
+    # without waiting for the next scheduled check.
+    i=0
+    while [ "$i" -lt 10 ]; do
+        status
+        state=$(jq -r '.state' "$web/tailscale-merlin.asp")
+        case $1:$state in pause:Running|pause:Starting|pause:NoState|pause:NeedsMachineAuth|resume:Stopped|resume:Starting) ;; *) return;; esac
+        sleep 1
+        i=$((i+1))
+    done
     status
 }
 
@@ -322,12 +382,13 @@ setup() {
 }
 
 case ${1:-} in
-    route) route "$2" "$3";;
+    route) route "$2";;
     setup) setup "$2";;
+    pause|resume) connection "$1";;
     logout) logout;;
     ready) ready;;
     boot) register; status;;
     remove-menu) remove_menu "$2";;
     status) status;;
-    *) echo "Usage: $0 boot|ready|setup|logout|status|route start/stop event" >&2; exit 1;;
+    *) echo "Usage: $0 boot|ready|setup|pause|resume|logout|status|route flags[_subnet]" >&2; exit 1;;
 esac

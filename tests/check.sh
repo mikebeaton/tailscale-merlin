@@ -38,6 +38,8 @@ if [ "$2" = logout ]; then
     [ ! -e "$T/refuse" ] || exit 1
     echo NeedsLogin > "$T/state"
     echo '{"AdvertiseRoutes":null}' > "$T/prefs"
+elif [ "$2" = set ] && [ "${3#--accept-routes=}" != "$3" ]; then
+    jq --argjson accept "${3#*=}" '.RouteAll=$accept' "$T/prefs" > "$T/new" && mv "$T/new" "$T/prefs"
 elif [ "$2" = set ] && [ "$3" = --accept-dns=false ]; then
     if [ -e "$T/refuse" ]; then echo 'secret https://login.tailscale.com/a/private' >&2; exit 1; fi
     if [ "${5:-}" = --advertise-routes= ] && [ ! -e "$T/keep" ]; then
@@ -65,6 +67,16 @@ ip() {
     esac
 }
 flock() { :; }
+curl() {
+    while [ "$1" != -X ]; do shift; done
+    [ "$2" = PATCH ] && [ "$5" = -d ] && [ "$7" = http://local-tailscaled.sock/localapi/v0/prefs ] || exit 1
+    echo "$6" >> "$T/calls"
+    case $6 in
+        '{"WantRunningSet":true,"WantRunning":false}') echo Stopped > "$T/state";;
+        '{"WantRunningSet":true,"WantRunning":true}') echo Running > "$T/state";;
+        *) exit 1;;
+    esac
+}
 # Signing in is asynchronous. Complete it only after a validated link appears.
 interactive_login() {
     echo login >> "$T/calls"
@@ -107,15 +119,43 @@ grep -Fxq 'login' "$T/calls"
 if (setup n2); then exit 1; fi
 [ "$(wc -l < "$T/calls")" -eq 2 ]
 echo '192.168.4.0/23 src 192.168.4.22' > "$T/net"
-route start tailscalelan_192_168_4_0_23
+route 1k_192_168_4_0_23
 grep -Fxq 'cli set --advertise-routes=192.168.4.0/23' "$T/calls"
 echo '{"AdvertiseRoutes":["192.168.4.0/23","10.1.0.0/16","::/0","0.0.0.0/0"]}' > "$T/prefs"
-route stop tailscalelan_192_168_4_0_23
+route 0k_192_168_4_0_23
 grep -Fxq 'cli set --advertise-routes=10.1.0.0/16' "$T/calls"
 echo '{"AdvertiseRoutes":["192.168.4.0/23"]}' > "$T/prefs"
-route stop tailscalelan_192_168_4_0_23
+route 0k_192_168_4_0_23
 grep -Fxq 'cli set --advertise-routes=' "$T/calls"
-if (route start tailscalelan_10_0_0_0_8); then exit 1; fi
+if (route 1k_10_0_0_0_8); then exit 1; fi
+# Accepting peer routes and pausing must preserve our own advertisements.
+(route k1)
+grep -Fxq 'cli set --accept-routes=true' "$T/calls"
+cp "$T/prefs" "$T/initial"
+(connection pause)
+jq -e '.state == "Stopped" and .warnings == [] and .acceptRoutes and .routes == ["192.168.4.0/23"]' "$web/tailscale-merlin.asp" >/dev/null
+if (connection pause) || (route k0); then exit 1; fi
+(connection resume)
+cmp "$T/prefs" "$T/initial"
+jq -e '.state == "Running" and .acceptRoutes' "$web/tailscale-merlin.asp" >/dev/null
+(route k0)
+grep -Fxq 'cli set --accept-routes=false' "$T/calls"
+jq -e '.acceptRoutes == false and .routes == ["192.168.4.0/23"]' "$web/tailscale-merlin.asp" >/dev/null
+# Apply both changes with one command, never partially apply a stale LAN change.
+: > "$T/calls"
+if (route 11_10_0_0_0_8) || (route 11) || (route kk) || (route k1_junk); then exit 1; fi
+[ ! -s "$T/calls" ]
+(route 11_192_168_4_0_23)
+[ "$(cat "$T/calls")" = 'cli set --advertise-routes=192.168.4.0/23 --accept-routes=true' ]
+for state in NoState Starting NeedsMachineAuth Running; do
+    echo "{\"BackendState\":\"$state\",\"HaveNodeKey\":true}" > "$T/health"
+    status
+    jq -e '.canPause' "$web/tailscale-merlin.asp" >/dev/null
+done
+echo '{"BackendState":"NoState","HaveNodeKey":false}' > "$T/health"
+if (connection pause); then exit 1; fi
+jq -e '.canPause == false' "$web/tailscale-merlin.asp" >/dev/null
+rm "$T/health"
 # Unknown, not allowed, allowed and not advertised, respectively.
 status
 jq -e 'has("lanAllowed") and .lanAllowed == null' "$web/tailscale-merlin.asp" >/dev/null

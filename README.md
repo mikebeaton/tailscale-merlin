@@ -29,6 +29,8 @@ Refresh Merlin and open **Advanced Settings → Tailscale**. You can bookmark `/
 
 The router now has its own Tailscale address. First registration doesn’t advertise any subnets.
 
+To disconnect temporarily, click **Pause**. You’ll need another way to reach Merlin to click **Resume**. The router keeps its registration and settings, including its advertised routes. It skips scheduled update checks while paused.
+
 To sign out without uninstalling, click **Unregister** in the Connection row and confirm. This expires the router’s key and removes its local Tailscale profile, including its advertised routes.
 
 If you remove the router in **Tailscale Admin** instead, **Register** asks whether to keep any saved route advertisements. **Keep advertising LAN** is ticked by default only when the sole saved route matches the detected LAN. For any other combination, **Keep advertised routes** is unticked.
@@ -40,6 +42,8 @@ Kept routes will be advertised to **whichever tailnet you join**. They may alrea
 In **Advanced Settings → Tailscale**, tick **Advertise LAN** beside the subnet you want to share and click **Apply**. In **Tailscale Admin**, find the router and approve the route under **Edit route settings** unless your tailnet approves it automatically. Test from your phone using mobile data and Tailscale.
 
 Untick the box and click **Apply** to withdraw that subnet. This preserves other advertised routes. The checkbox is available when Merlin can identify a single directly connected IPv4 LAN subnet. In Media Bridge mode, advertising the LAN also enables system-wide IPv4 forwarding.
+
+To use subnets shared by other Tailscale devices, tick **Accept routes advertised by other nodes** and click **Apply**. You can change this setting and **Advertise LAN** together. If two routers advertise the same LAN for [failover](https://tailscale.com/docs/how-to/set-up-high-availability), leave route acceptance off on both so neither sends local traffic through the other.
 
 ## Status
 

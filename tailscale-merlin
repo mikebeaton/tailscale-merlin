@@ -205,10 +205,11 @@ case $hook in
             start:tailscalereg_[ckn]*)
                 nohup /jffs/addons/tailscale-merlin/ui.sh setup "${2#tailscalereg_}" </dev/null >/dev/null 2>&1 &
                 ;;
-            start:tailscalelogout)
-                nohup /jffs/addons/tailscale-merlin/ui.sh logout </dev/null >/dev/null 2>&1 &
+            start:tailscalepause|start:tailscaleresume|start:tailscalelogout)
+                nohup /jffs/addons/tailscale-merlin/ui.sh "${2#tailscale}" </dev/null >/dev/null 2>&1 &
                 ;;
-            start:tailscalelan_*|stop:tailscalelan_*) exec /jffs/addons/tailscale-merlin/ui.sh route "$1" "$2";;
+            start:tailscaleroutes_*)
+                exec /jffs/addons/tailscale-merlin/ui.sh route "${2#tailscaleroutes_}";;
         esac
         exit 0;;
     services-start) set -- boot;;

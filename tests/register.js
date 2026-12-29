@@ -152,13 +152,60 @@ async function testRefresh() {
     assert.deepEqual(actions, ['start_tailscalestatus']);
     assert.equal(reads, 3);
     assert.equal(fields['ts-details'].textContent, 'New');
-    assert(box.checked && !fields['ts-apply'].hidden);
+    assert(box.checked && !fields['ts-apply'].disabled);
     const time = fields['ts-time'].textContent;
     ctx.fetch = async () => { throw Error('Offline'); };
     await ctx.refreshNow();
     assert(!fields['ts-refresh'].disabled);
     assert.match(fields['ts-refresh-note'].textContent, /failed/);
     assert.equal(fields['ts-time'].textContent, time);
+}
+async function testRouting() {
+    const {ctx, fields, data} = await reload(null);
+    Object.assign(data, {state:'Running', online:true, canPause:true, warnings:[], acceptRoutes:false, lanAllowed:true});
+    await ctx.refreshStatus();
+    const pause = fields['ts-pause'], accept = fields['ts-accept'], apply = fields['ts-apply'];
+    const lan = fields['ts-advertise'], actions = [], fetch = ctx.fetch;
+    ctx.URLSearchParams = URLSearchParams;
+    ctx.setTimeout = (fn, ms) => { if (ms === 1000) fn(); };
+    ctx.fetch = async (path, options) => {
+        if (path !== '/applyapp.cgi') return fetch(path, options);
+        const action = options.body.get('rc_service');
+        actions.push(action);
+        switch (action) {
+            case 'start_tailscalepause': data.state = 'Stopped'; break;
+            case 'start_tailscaleresume': data.state = 'Running'; break;
+            case 'start_tailscaleroutes_11_192_168_1_0_24': data.acceptRoutes = true; data.routes = [data.subnet]; break;
+            case 'start_tailscaleroutes_k0': data.acceptRoutes = false; break;
+        }
+        return {json:async () => ({run_service:action})};
+    };
+    assert(!pause.hidden && pause.value === 'Pause' && apply.disabled && !accept.disabled);
+    ctx.window.confirm = () => false;
+    await pause.onclick();
+    assert.deepEqual(actions, []);
+    lan.checked = accept.checked = true;
+    lan.onchange(); accept.onchange();
+    await ctx.refreshStatus();
+    assert(!apply.disabled && accept.checked && lan.checked);
+    await apply.onclick();
+    assert(apply.disabled && accept.checked && lan.checked);
+    ctx.window.confirm = () => true;
+    await pause.onclick();
+    assert.equal(fields['ts-status'].textContent, 'Paused');
+    assert(pause.value === 'Resume' && !fields['ts-unregister'].hidden);
+    assert(accept.disabled && lan.disabled && accept.checked && lan.checked);
+    await pause.onclick();
+    assert(!accept.disabled && !lan.disabled && accept.checked && lan.checked);
+    accept.checked = false; accept.onchange();
+    await apply.onclick();
+    assert(lan.checked && !accept.checked && apply.disabled);
+    assert.deepEqual(actions, ['start_tailscaleroutes_11_192_168_1_0_24',
+        'start_tailscalepause', 'start_tailscaleresume', 'start_tailscaleroutes_k0']);
+    await ctx.refreshStatus({...data, acceptRoutes:null});
+    assert(accept.disabled && apply.disabled);
+    await ctx.refreshStatus({...data, state:'NoState', online:false});
+    assert(!pause.hidden && pause.value === 'Pause' && fields['ts-unregister'].hidden);
 }
 async function testControls() {
     const {ctx, fields, data} = await reload(null);
@@ -173,13 +220,13 @@ async function testControls() {
         assert.equal(box.checked, advertised);
         assert.equal(note.className === 'warning', advertised && allowed === false);
         assert.equal(Boolean(note.textContent), advertised && allowed !== true);
-        assert(apply.hidden);
+        assert(apply.disabled);
         box.checked = !advertised;
         box.onchange();
-        assert(!apply.hidden);
+        assert(!apply.disabled);
         box.checked = advertised;
         box.onchange();
-        assert(apply.hidden);
+        assert(apply.disabled);
     }
     const actions = [], fetch = ctx.fetch;
     ctx.URLSearchParams = URLSearchParams;
@@ -192,11 +239,11 @@ async function testControls() {
         return {json:async () => ({run_service:action})};
     };
     ctx.window.confirm = () => false;
-    await ctx.unregisterDevice();
+    await ctx.changeConnection('logout');
     assert.deepEqual(actions, []);
     assert(!fields['ts-unregister'].hidden && !box.disabled);
     ctx.window.confirm = () => true;
-    await ctx.unregisterDevice();
+    await ctx.changeConnection('logout');
     assert.deepEqual(actions, ['start_tailscalelogout']);
     assert(box.disabled);
     assert(!fields['ts-health-empty'].hidden && fields['ts-health-list'].hidden);
@@ -217,6 +264,7 @@ async function testControls() {
 }
 (async () => {
     await testControls();
+    await testRouting();
     await testRefresh();
     const until = Date.now()/1000 + 45;
     const restored = await reload({url,until});

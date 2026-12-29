@@ -22,16 +22,18 @@
 #ts-routes, #ts-version {color:inherit}
 #ts .update-time {color:#e0e6e9; white-space:nowrap}
 #ts .warning {color:#ffdb8a; font-weight:bold}
-#ts .links {margin:14px 5px 0; padding-left:20px; list-style:disc; line-height:2.2}
-#ts .links a {display:inline-block; min-width:150px; font:inherit; font-weight:bolder; color:#fff; text-decoration:underline}
+#ts .route-actions {display:flex; align-items:center; justify-content:space-between; gap:12px; margin:14px 5px 0}
+#ts #ts-apply-note:not(:empty) {text-align:right; margin:6px 5px 0}
+#ts .links {margin:0; padding-left:20px; list-style:disc; line-height:2.2}
+#ts .links a {margin-right:5px; font:inherit; font-weight:bolder; color:#fff; text-decoration:underline}
 #ts [hidden] {display:none !important}
 #ts #ts-health-empty {color:#fff}
 #ts #ts-warnings {cursor:pointer; color:#ffdb8a; font-weight:bold; width:fit-content}
-#ts #ts-register, #ts #ts-unregister {margin-left:12px; min-width:100px}
+#ts #ts-register, #ts #ts-pause, #ts #ts-unregister {margin-left:12px; min-width:100px}
 #ts #ts-details {margin:6px 0 0; line-height:1.4; white-space:pre-line; overflow-wrap:anywhere}
 #ts #ts-join-note:not(:empty) {display:block; margin-top:5px}
-#ts #ts-apply {margin-left:12px; min-width:80px}
-#ts #ts-route-note:not(:empty) {margin-top:5px; line-height:1.4}
+#ts #ts-apply:disabled {background:#384246; color:#a6afb2; text-shadow:none; cursor:default}
+#ts #ts-route-note:not(:empty), #ts #ts-accept-note:not(:empty) {margin-top:5px; line-height:1.4}
 #ts .credit {margin:16px 5px 0; text-align:right; font-size:12px; color:#bfcacc}
 #ts .credit a {color:inherit; text-decoration:underline}
 #ts .credit a:hover {color:white}
@@ -198,44 +200,79 @@ async function startRegistration(choice, reviewed) {
         } catch (error) { /* The tab now belongs to another site. */ }
     }
 }
-async function unregisterDevice() {
-    if (!window.confirm('Unregister this router from Tailscale?\n\nThis will end remote access through Tailscale and remove all advertised routes from the local Tailscale profile. Tailscale will stay installed.')) return;
-    const button = document.getElementById('ts-unregister');
-    const note = document.getElementById('ts-join-note');
-    button.disabled = true;
-    document.getElementById('ts-advertise').disabled = true;
-    document.getElementById('ts-apply').hidden = true;
-    note.textContent = 'Unregistering…';
+// Merlin queues the request. Wait for the daemon's snapshot to confirm it.
+async function applyChange(action, note, message, done) {
+    const controls = ['pause','unregister','apply','advertise','accept']
+        .map(id => document.getElementById('ts-' + id));
+    if (document.getElementById('ts-pause').disabled || document.getElementById('ts-refresh').disabled) return;
+    clearTimeout(statusTimer);
+    const enabled = controls.filter(control => !control.disabled);
+    enabled.forEach(control => control.disabled = true);
+    note.className = '';
+    note.textContent = message;
+    let result;
     try {
-        await requestService('start_tailscalelogout');
+        const signal = AbortSignal.timeout(18000);
+        await requestService(action, signal);
         for (let i = 0; i < 15; ++i) {
             await new Promise(resolve => setTimeout(resolve, 1000));
-            const response = await fetch('/user/tailscale-merlin.asp', {cache:'no-store'});
-            if ((await response.json()).state === 'NeedsLogin') {
-                note.textContent = '';
-                return refreshStatus();
-            }
+            const data = await readStatus(signal);
+            if (done(data)) { result = data; break; }
         }
-    } catch (error) { /* The Tailscale connection may already have closed. */ }
-    finally { button.disabled = false; }
-    note.textContent = 'Could not confirm logout. Reload Merlin from the LAN to check.';
+    } catch (error) { /* A pause or logout may have closed this connection. */ }
+    finally { enabled.forEach(control => control.disabled = false); }
+    if (result) return refreshStatus(result);
+    note.textContent = 'Change not confirmed. Refresh status from the LAN to check.';
+}
+function changeConnection(action) {
+    if (action === 'pause' && !window.confirm('Pause Tailscale on this router?\n\nThis disconnects remote access through Tailscale until you click Resume. Registration and settings are kept.')) return;
+    if (action === 'logout' && !window.confirm('Unregister this router from Tailscale?\n\nThis will end remote access through Tailscale and remove all advertised routes from the local Tailscale profile. Tailscale will stay installed.')) return;
+    const message = {pause:'Pausing…', resume:'Resuming…', logout:'Unregistering…'};
+    const states = {pause:['Stopped'], resume:['Running','Starting','NeedsLogin','NeedsMachineAuth'], logout:['NeedsLogin']};
+    return applyChange('start_tailscale' + action, document.getElementById('ts-join-note'),
+        message[action], data => states[action].includes(data.state));
 }
 function configureLAN(data) {
     clearTimeout(statusTimer);
     const box = document.getElementById('ts-advertise');
-    const button = document.getElementById('ts-apply');
+    const accept = document.getElementById('ts-accept');
+    const apply = document.getElementById('ts-apply');
     const note = document.getElementById('ts-route-note');
-    const subnet = data.subnet;
+    const result = document.getElementById('ts-apply-note');
+    const subnet = data.subnet || '';
     const valid = /^\d{1,3}(\.\d{1,3}){3}\/\d{1,2}$/.test(subnet);
     const enabled = data.routes.includes(subnet);
-    const editing = !box.disabled && !button.hidden && detectedLAN === subnet;
+    const running = data.state === 'Running';
+    const known = typeof data.acceptRoutes === 'boolean';
+    // Keep an unsaved edit across refreshes, but never transfer it to a new LAN.
+    function configure(input, value, available, same = true) {
+        const edited = !input.disabled && input.checked !== input.defaultChecked;
+        input.disabled = !running || !available;
+        if (input.disabled || !same || !edited) input.checked = value;
+        input.defaultChecked = value;
+    }
+    configure(box, enabled, valid, detectedLAN === subnet);
+    configure(accept, data.acceptRoutes === true, known);
     detectedLAN = valid ? subnet : '';
     document.getElementById('ts-subnet').textContent = detectedLAN;
-    box.disabled = !valid || data.state !== 'Running';
-    if (!editing || box.disabled) box.checked = enabled;
-    button.hidden = box.checked === enabled;
+    document.getElementById('ts-accept-note').textContent = !known && running ? 'Route preference unavailable.' : '';
     note.className = '';
-    note.textContent = !valid && data.state === 'Running' ? 'Could not identify a single LAN subnet.' : '';
+    note.textContent = !valid && running ? 'Could not identify a single LAN subnet.' : '';
+    const flag = input => input.disabled || input.checked === input.defaultChecked ? 'k' : (input.checked ? '1' : '0');
+    box.onchange = accept.onchange = () => {
+        result.textContent = '';
+        apply.disabled = flag(box) === 'k' && flag(accept) === 'k';
+    };
+    box.onchange();
+    apply.onclick = () => {
+        if (apply.disabled) return;
+        const lan = flag(box), peer = flag(accept);
+        const event = 'start_tailscaleroutes_' + lan + peer + (lan === 'k' ? '' : '_' + subnet.replace(/[./]/g, '_'));
+        return applyChange(event, result, 'Applying…', snapshot =>
+            snapshot.state === 'Running' &&
+            (lan === 'k' || (snapshot.subnet === subnet && snapshot.routes.includes(subnet) === (lan === '1'))) &&
+            (peer === 'k' || snapshot.acceptRoutes === (peer === '1')));
+    };
     if (data.state === 'Running' && valid && enabled && data.lanAllowed !== true) {
         if (data.lanAllowed === false) {
             note.className = 'warning';
@@ -248,23 +285,6 @@ function configureLAN(data) {
             if (!box.disabled && box.checked === enabled) refreshStatus();
         }, 15000);
     }
-    box.onchange = () => { button.hidden = box.checked === enabled; };
-    button.onclick = async () => {
-        const action = (box.checked ? 'start' : 'stop') + '_tailscalelan_' + subnet.replace(/[./]/g, '_');
-        box.disabled = true;
-        button.hidden = true;
-        note.className = '';
-        note.textContent = 'Applying…';
-        try {
-            await requestService(action);
-            for (let i = 0; i < 12; ++i) {
-                await new Promise(resolve => setTimeout(resolve, 1000));
-                const result = await fetch('/user/tailscale-merlin.asp', {cache:'no-store'});
-                if ((await result.json()).routes.includes(subnet) === box.checked) return refreshStatus();
-            }
-        } catch (error) { /* The request may have reached Merlin. Check before retrying. */ }
-        note.textContent = 'Change not confirmed. Reload to check the current routes.';
-    };
 }
 function updateTime(seconds) {
     if (!seconds) return 'n/a';
@@ -279,7 +299,7 @@ async function readStatus(signal) {
 async function refreshNow() {
     const button = document.getElementById('ts-refresh');
     const note = document.getElementById('ts-refresh-note');
-    if (button.disabled) return;
+    if (button.disabled || document.getElementById('ts-pause').disabled) return;
     button.disabled = true;
     note.textContent = '';
     try {
@@ -319,13 +339,17 @@ function refreshStatus(snapshot) {
             configureLAN(data);
             const running = data.state === 'Running';
             const online = running && data.online;
-            const states = {NeedsLogin:'Registration required', NeedsMachineAuth:'Awaiting device approval',
-                NoState:'Not configured', Unavailable:'Daemon unavailable'};
+            const paused = data.state === 'Stopped';
+            const states = {Stopped:'Paused', NeedsLogin:'Registration required', NeedsMachineAuth:'Awaiting device approval',
+                NoState:'Checking registration…', Unavailable:'Daemon unavailable'};
             const status = get('status');
             status.textContent = running ? (online ? 'Online' : 'Offline') : (states[data.state] || data.state);
             status.className = online ? 'online' : 'warning';
             showWarnings(data.state === 'Unavailable' ? null : data.warnings);
-            get('unregister').hidden = !running && data.state !== 'Stopped';
+            get('pause').hidden = !paused && !data.canPause;
+            get('unregister').hidden = !running && !paused;
+            get('pause').value = paused ? 'Resume' : 'Pause';
+            get('pause').onclick = () => changeConnection(paused ? 'resume' : 'pause');
             get('version').textContent = data.version || '—';
             get('checked').textContent = updateTime(data.lastChecked);
             get('updated').textContent = updateTime(data.lastUpdated);
@@ -334,7 +358,8 @@ function refreshStatus(snapshot) {
                 disabled:'IPv6 disabled on Tailscale interface',
                 inactive:'Assigned but not active', unknown:'Status unavailable'};
             get('ip6').textContent = ipv6[data.ip6State] || data.ip6 || '—';
-            get('routes').textContent = data.routes.join(', ') || (running ? 'None' : '—');
+            get('routes-label').textContent = paused ? 'Saved routes' : 'Advertised routes';
+            get('routes').textContent = data.routes.join(', ') || (running || paused ? 'None' : '—');
             if (data.forwardingDisabled && data.forwardingDisabled.length) {
                 get('forwarding').textContent = ' · ' + data.forwardingDisabled.join(' and ') + ' forwarding disabled';
             }
@@ -354,10 +379,10 @@ function refreshStatus(snapshot) {
             }
             if (['NeedsLogin', 'NeedsMachineAuth', 'Starting', 'NoState'].includes(data.state)) statusTimer = setTimeout(refreshStatus, 3000);
         }).catch(() => {
-            get('register').hidden = get('unregister').hidden = true;
+            get('register').hidden = get('pause').hidden = get('unregister').hidden = true;
             showWarnings(null);
-            get('advertise').disabled = true;
-            get('apply').hidden = true;
+            get('advertise').disabled = get('accept').disabled = true;
+            get('apply').disabled = true;
             setLogin(null);
             get('status').textContent = 'Status unavailable';
         });
@@ -441,7 +466,8 @@ function refreshStatus(snapshot) {
         <tr><th>Connection</th><td>
             <span id="ts-status" role="status">Checking…</span>
             <input type="button" class="button_gen" id="ts-register" value="Register" onclick="registerDevice()" hidden>
-            <input type="button" class="button_gen" id="ts-unregister" value="Unregister" onclick="unregisterDevice()" hidden>
+            <input type="button" class="button_gen" id="ts-pause" value="Pause" hidden>
+            <input type="button" class="button_gen" id="ts-unregister" value="Unregister" onclick="changeConnection('logout')" hidden>
             <span id="ts-join-note" role="status"></span>
         </td></tr>
         <tr><th>Health warnings</th><td>
@@ -453,11 +479,14 @@ function refreshStatus(snapshot) {
         </td></tr>
         <tr><th>Tailscale IPv4 address</th><td id="ts-ip">—</td></tr>
         <tr><th>Tailscale IPv6 address</th><td id="ts-ip6">—</td></tr>
-        <tr><th>Advertised routes</th><td><span id="ts-routes">—</span><span id="ts-forwarding" class="warning"></span></td></tr>
+        <tr><th id="ts-routes-label">Advertised routes</th><td><span id="ts-routes">—</span><span id="ts-forwarding" class="warning"></span></td></tr>
         <tr><th>LAN Subnet routing</th><td>
             <label><input type="checkbox" id="ts-advertise" disabled> Advertise LAN <span id="ts-subnet" style="color:inherit"></span></label>
-            <input type="button" id="ts-apply" class="button_gen" value="Apply" hidden>
             <div id="ts-route-note" role="status"></div>
+        </td></tr>
+        <tr><th>Remote subnets</th><td>
+            <label><input type="checkbox" id="ts-accept" disabled> Accept routes advertised by other nodes</label>
+            <div id="ts-accept-note" role="status"></div>
         </td></tr>
         <tr><th>Tailscale Version</th><td>
             <span id="ts-version">—</span>
@@ -465,9 +494,13 @@ function refreshStatus(snapshot) {
             <span class="update-time">- Last updated: <time id="ts-updated">n/a</time></span>
         </td></tr>
     </table>
-    <ul class="formfontdesc links">
-        <li><a href="https://login.tailscale.com/admin/machines" target="_blank" rel="noopener noreferrer">Tailscale Admin</a> Manage devices and approve routes.</li>
-    </ul>
+    <div class="route-actions">
+        <ul class="formfontdesc links">
+            <li><a href="https://login.tailscale.com/admin/machines" target="_blank" rel="noopener noreferrer">Tailscale Admin</a> Manage devices and approve routes.</li>
+        </ul>
+        <input type="button" id="ts-apply" class="button_gen" value="Apply" disabled>
+    </div>
+    <div id="ts-apply-note" role="status"></div>
     <div class="credit">Tailscale integration provided by <a href="https://github.com/mikebeaton/tailscale-merlin" target="_blank" rel="noopener noreferrer">tailscale-merlin</a><!--build-version--></div>
 </div></td><td width="10"></td></tr></table>
 </form><div id="footer"></div>
