@@ -35,7 +35,15 @@
 #ts .credit {margin:16px 5px 0; text-align:right; font-size:12px; color:#bfcacc}
 #ts .credit a {color:inherit; text-decoration:underline}
 #ts .credit a:hover {color:white}
-#ts-time {float:right; font-size:12px; font-weight:normal; color:#e0e6e9}
+#ts-snapshot {float:right; display:inline-flex; align-items:center; gap:3px; font-size:12px; font-weight:normal; color:#e0e6e9}
+#ts #ts-refresh {display:inline-flex; align-items:center; justify-content:center; width:24px; height:24px;
+    padding:0; border:0; border-radius:4px; background:none; color:inherit; cursor:pointer}
+#ts #ts-refresh:hover, #ts #ts-refresh:focus-visible {background:#ffffff20; color:white}
+#ts #ts-refresh:disabled {cursor:wait}
+@media (prefers-reduced-motion: no-preference) {
+    #ts-refresh:disabled svg {animation:ts-refresh-spin .8s linear infinite}
+}
+@keyframes ts-refresh-spin {to {transform:rotate(360deg)}}
 #ts-choice {box-sizing:border-box; width:440px; max-width:94vw; background:#4d595d; color:white;
     font:14px/1.45 Arial,sans-serif; border:1px solid #71838a; border-radius:6px; padding:20px}
 #ts-choice::backdrop {background:rgba(0,0,0,.55)}
@@ -64,6 +72,7 @@ let detectedLAN = '';
 let routeKey = '';
 let pendingLogin = null;
 let expiryTimer;
+let statusTimer;
 async function readLogin(signal) {
     const response = await fetch('/user/tailscale-register.asp', {cache:'no-store', signal});
     return response.json().catch(() => null);
@@ -212,17 +221,19 @@ async function unregisterDevice() {
     note.textContent = 'Could not confirm logout. Reload Merlin from the LAN to check.';
 }
 function configureLAN(data) {
+    clearTimeout(statusTimer);
     const box = document.getElementById('ts-advertise');
     const button = document.getElementById('ts-apply');
     const note = document.getElementById('ts-route-note');
     const subnet = data.subnet;
     const valid = /^\d{1,3}(\.\d{1,3}){3}\/\d{1,2}$/.test(subnet);
     const enabled = data.routes.includes(subnet);
+    const editing = !box.disabled && !button.hidden && detectedLAN === subnet;
     detectedLAN = valid ? subnet : '';
     document.getElementById('ts-subnet').textContent = detectedLAN;
     box.disabled = !valid || data.state !== 'Running';
-    box.checked = enabled;
-    button.hidden = true;
+    if (!editing || box.disabled) box.checked = enabled;
+    button.hidden = box.checked === enabled;
     note.className = '';
     note.textContent = !valid && data.state === 'Running' ? 'Could not identify a single LAN subnet.' : '';
     if (data.state === 'Running' && valid && enabled && data.lanAllowed !== true) {
@@ -233,7 +244,7 @@ function configureLAN(data) {
             note.textContent = 'Approval status unknown.';
         }
         // Pick up approval from the next status snapshot without undoing an edit.
-        setTimeout(() => {
+        statusTimer = setTimeout(() => {
             if (!box.disabled && box.checked === enabled) refreshStatus();
         }, 15000);
     }
@@ -261,7 +272,32 @@ function updateTime(seconds) {
         day:'numeric', month:'short', year:'numeric', hour:'2-digit', minute:'2-digit'
     });
 }
-function refreshStatus() {
+async function readStatus(signal) {
+    const response = await fetch('/user/tailscale-merlin.asp', {cache:'no-store', signal});
+    return response.json();
+}
+async function refreshNow() {
+    const button = document.getElementById('ts-refresh');
+    const note = document.getElementById('ts-refresh-note');
+    if (button.disabled) return;
+    button.disabled = true;
+    note.textContent = '';
+    try {
+        // Merlin queues service events. Compare against the router's current
+        // snapshot, not the potentially much older one displayed in this tab.
+        const signal = AbortSignal.timeout(10000);
+        const previous = await readStatus(signal).catch(() => null);
+        await requestService('start_tailscalestatus', signal);
+        while (!signal.aborted) {
+            await new Promise(resolve => setTimeout(resolve, 500));
+            const data = await readStatus(signal);
+            if (Number.isFinite(data.time) && data.time !== previous?.time) return await refreshStatus(data);
+        }
+    } catch (error) { /* Keep the previous snapshot and its timestamp. */ }
+    finally { button.disabled = false; }
+    note.textContent = 'Refresh failed.';
+}
+function refreshStatus(snapshot) {
     const get = id => document.getElementById('ts-' + id);
     const showWarnings = warnings => {
         const active = Array.isArray(warnings) && warnings.length > 0;
@@ -273,11 +309,11 @@ function refreshStatus() {
         count.title = get('details').textContent = active ? warnings.join('\n') : '';
     };
     get('forwarding').textContent = '';
-    return fetch('/user/tailscale-merlin.asp', {cache: 'no-store'})
-        .then(response => response.json()).then(async data => {
+    return (snapshot ? Promise.resolve(snapshot) : readStatus()).then(async data => {
             const time = new Date(data.time * 1000);
             get('time').textContent = 'Status as of: ' + time.toLocaleTimeString();
             if (Date.now() - time > 180000) throw Error('Stale status');
+            get('refresh-note').textContent = '';
             savedRoutes = data.routes;
             routeKey = data.routeKey || '';
             configureLAN(data);
@@ -316,7 +352,7 @@ function refreshStatus() {
             } else if (pendingLogin && ((pendingLogin.routeKey || '') !== routeKey || !validLogin(pendingLogin))) {
                 setLogin(null);
             }
-            if (['NeedsLogin', 'NeedsMachineAuth', 'Starting', 'NoState'].includes(data.state)) setTimeout(refreshStatus, 3000);
+            if (['NeedsLogin', 'NeedsMachineAuth', 'Starting', 'NoState'].includes(data.state)) statusTimer = setTimeout(refreshStatus, 3000);
         }).catch(() => {
             get('register').hidden = get('unregister').hidden = true;
             showWarnings(null);
@@ -389,7 +425,17 @@ function refreshStatus() {
 <td width="17"></td><td valign="top" width="202"><div id="mainMenu"></div><div id="subMenu"></div></td>
 <td valign="top"><div id="tabMenu" class="submenuBlock"></div>
 <div class="FormTitle" id="ts">
-    <div class="formfonttitle"><span id="ts-time"></span>Tailscale</div>
+    <div class="formfonttitle">
+        <span id="ts-snapshot">
+            <span id="ts-refresh-note" class="warning" role="status"></span>
+            <span id="ts-time" aria-live="polite"></span>
+            <button type="button" id="ts-refresh" title="Refresh Tailscale status" aria-label="Refresh Tailscale status" onclick="refreshNow()">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M21 10a9 9 0 1 0-1 7M21 4v6h-6"/>
+                </svg>
+            </button>
+        </span>Tailscale
+    </div>
     <div class="splitLine"></div>
     <table class="FormTable" width="100%" cellpadding="4" cellspacing="0">
         <tr><th>Connection</th><td>

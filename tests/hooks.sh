@@ -79,6 +79,16 @@ for name in services-start services-stop unmount post-mount service-event-end; d
     path=$scripts/$name
     [ -x "$path" ] && [ ! -L "$path" ] && [ "$(grep -Fc " hook $name " "$path")" -eq 1 ] || exit 1
 done
+# A manual refresh writes a status snapshot without starting the service.
+rm "$web/tailscale-merlin.asp"
+: > "$root/started"
+"$scripts/service-event-end" start tailscalestatus
+for i in 1 2 3 4 5; do
+    [ ! -f "$web/tailscale-merlin.asp" ] || break
+    sleep 1
+done
+jq -e '.time > 0 and .state == "Running"' "$web/tailscale-merlin.asp" >/dev/null
+[ ! -s "$root/started" ]
 # The actual service should react only to our selected USB volume.
 : > "$root/started"
 "$scripts/post-mount" "$root/tmp/mnt/Other"

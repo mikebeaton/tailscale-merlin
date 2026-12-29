@@ -123,6 +123,43 @@ async function reload(login, routes = []) {
     assert.equal(opened.length, 0);
     return {ctx, fields, calls, opened, expire, data};
 }
+async function testRefresh() {
+    const {ctx, fields, data} = await reload(null);
+    Object.assign(data, {state:'Running', online:true, warnings:[], time:Date.now()/1000-60});
+    await ctx.refreshStatus();
+    const box = fields['ts-advertise'];
+    box.checked = true;
+    box.onchange();
+    let reads = 0;
+    const actions = [];
+    ctx.URLSearchParams = URLSearchParams;
+    ctx.setTimeout = fn => fn();
+    ctx.fetch = async (path, options) => {
+        if (path === '/applyapp.cgi') {
+            const action = options.body.get('rc_service');
+            actions.push(action);
+            return {json:async () => ({run_service:action})};
+        }
+        // The previous snapshot on the router is newer than the one shown.
+        ++reads;
+        if (reads > 3) throw Error('Unexpected poll');
+        return {json:async () => ({...data,time:data.time+(reads < 3 ? 15 : 30),warnings:['New']})};
+    };
+    const refresh = ctx.refreshNow();
+    assert(fields['ts-refresh'].disabled);
+    await ctx.refreshNow();
+    await refresh;
+    assert.deepEqual(actions, ['start_tailscalestatus']);
+    assert.equal(reads, 3);
+    assert.equal(fields['ts-details'].textContent, 'New');
+    assert(box.checked && !fields['ts-apply'].hidden);
+    const time = fields['ts-time'].textContent;
+    ctx.fetch = async () => { throw Error('Offline'); };
+    await ctx.refreshNow();
+    assert(!fields['ts-refresh'].disabled);
+    assert.match(fields['ts-refresh-note'].textContent, /failed/);
+    assert.equal(fields['ts-time'].textContent, time);
+}
 async function testControls() {
     const {ctx, fields, data} = await reload(null);
     Object.assign(data, {state:'Running', online:true, warnings:['First', 'Second']});
@@ -180,6 +217,7 @@ async function testControls() {
 }
 (async () => {
     await testControls();
+    await testRefresh();
     const until = Date.now()/1000 + 45;
     const restored = await reload({url,until});
     assert.equal(restored.fields['ts-register'].value, 'Continue registration');

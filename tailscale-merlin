@@ -199,6 +199,9 @@ fi
 case $hook in
     service-event-end)
         case ${1:-}:${2:-} in
+            start:tailscalestatus)
+                nohup /jffs/addons/tailscale-merlin/ui.sh status </dev/null >/dev/null 2>&1 &
+                ;;
             start:tailscalereg_[ckn]*)
                 nohup /jffs/addons/tailscale-merlin/ui.sh setup "${2#tailscalereg_}" </dev/null >/dev/null 2>&1 &
                 ;;

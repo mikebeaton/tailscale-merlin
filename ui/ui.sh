@@ -145,7 +145,7 @@ status() {
         . as $s |
         ([$s.TailscaleIPs[]? | select(contains(":"))][0]) as $ip6 |
         ($ip6 != null and ($tunnel6 | split("\n") | index($ip6)) != null) as $active6 |
-        {time: now | floor,
+        {time: now,
          state: ($s.BackendState // "Unavailable"), online: ($s.Self.Online == true),
          lastChecked: $checked, lastUpdated: $updated,
          version: ($s.Version // "" | split("-")[0]),
