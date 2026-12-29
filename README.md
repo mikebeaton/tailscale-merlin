@@ -29,7 +29,7 @@ Refresh Merlin and open **Advanced Settings → Tailscale**. You can bookmark `/
 
 The router now has its own Tailscale address. First registration doesn’t advertise any subnets.
 
-To disconnect temporarily, click **Pause**. You’ll need another way to reach Merlin to click **Resume**. The router keeps its registration and settings, including its advertised routes. It skips scheduled update checks while paused.
+To disconnect temporarily, click **Pause**. You’ll need another way to reach Merlin to click **Resume**. The router keeps its registration and settings, including its advertised routes. It skips scheduled update checks while paused. Other devices can still route traffic through a paused router’s approved subnet routes, even though it can’t deliver it.
 
 To sign out without uninstalling, click **Unregister** in the Connection row and confirm. This expires the router’s key and removes its local Tailscale profile, including its advertised routes.
 
@@ -50,6 +50,8 @@ Ticking an IPv4 subnet and clicking **Apply** enables system-wide IPv4 forwardin
 In Access Point and Media Bridge modes, withdrawing the last IPv4 route or unregistering turns forwarding off only if tailscale-merlin enabled it during this boot. In Wireless Router mode, it never turns forwarding off. IPv6 forwarding is left to the router.
 
 To use subnets shared by other Tailscale devices, tick **Accept routes advertised by other nodes** and click **Apply**. You can change this setting and **Advertise LAN** together. If two routers advertise the same LAN for [failover](https://tailscale.com/docs/how-to/set-up-high-availability), leave route acceptance off on both so neither sends local traffic through the other.
+
+**Avoid losing local access.** Merlin warns before you withdraw a directly connected subnet with **Accept routes** still ticked. Another device may advertise the same subnet without appearing in the router’s list of approved routes. Even if that device is offline, the router may send replies through it instead of your LAN. When you turn on **Accept routes**, it warns only if another device is already the primary router for a directly connected subnet. You can cancel or **Apply anyway**. If you lose local access, open Merlin via the router’s Tailscale IP. **Remote subnets** warns when Tailscale has a route matching a directly connected subnet. Untick **Accept routes** and click **Apply**, or remove approval for the other device’s route in **Tailscale Admin**.
 
 ## Status
 

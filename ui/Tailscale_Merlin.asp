@@ -24,6 +24,8 @@
 #ts .warning {color:#ffdb8a; font-weight:bold}
 #ts .route-actions {display:flex; align-items:center; justify-content:space-between; gap:12px; margin:14px 5px 0}
 #ts #ts-apply-note:not(:empty) {text-align:right; margin:6px 5px 0}
+#ts #ts-apply-note.recovery:not(:empty) {text-align:left; line-height:1.45; color:#ffdb8a}
+#ts #ts-apply-note p {margin:4px 0 0}
 #ts .links {margin:0; padding-left:20px; list-style:disc; line-height:2.2}
 #ts .links a {margin-right:5px; font:inherit; font-weight:bolder; color:#fff; text-decoration:underline}
 #ts [hidden] {display:none !important}
@@ -48,15 +50,16 @@
     #ts-refresh:disabled svg {animation:ts-refresh-spin .8s linear infinite}
 }
 @keyframes ts-refresh-spin {to {transform:rotate(360deg)}}
-#ts-choice {box-sizing:border-box; width:440px; max-width:94vw; background:#4d595d; color:white;
+.ts-dialog {box-sizing:border-box; width:440px; max-width:94vw; background:#4d595d; color:white;
     font:14px/1.45 Arial,sans-serif; border:1px solid #71838a; border-radius:6px; padding:20px}
-#ts-choice::backdrop {background:rgba(0,0,0,.55)}
-#ts-choice h2 {font-size:17px; margin:0 0 14px; text-shadow:1px 1px black}
-#ts-choice p {margin:10px 0}
-#ts-saved {display:block; background:#303c40; padding:8px 12px; overflow-wrap:anywhere}
+.ts-dialog::backdrop {background:rgba(0,0,0,.55)}
+.ts-dialog h2 {font-size:17px; margin:0 0 14px; text-shadow:1px 1px black}
+.ts-dialog p {margin:10px 0}
+#ts-conflicts {white-space:pre-line}
+#ts-saved, #ts-conflicts {display:block; background:#303c40; padding:8px 12px; overflow-wrap:anywhere}
 #ts-choice label {display:block; font-weight:bold; margin-top:16px; cursor:pointer}
-#ts-choice .actions {display:flex; justify-content:flex-end; gap:10px; flex-wrap:wrap; margin-top:18px}
-#ts-choice button:focus-visible {outline:2px solid white}
+.ts-dialog .actions {display:flex; justify-content:flex-end; gap:10px; flex-wrap:wrap; margin-top:18px}
+.ts-dialog button:focus-visible {outline:2px solid white}
 </style>
 <script>
 async function showTailscale() {
@@ -205,7 +208,7 @@ async function startRegistration(choice, reviewed) {
     }
 }
 // Merlin queues the request. Wait for the daemon's snapshot to confirm it.
-async function applyChange(action, note, message, done) {
+async function applyChange(action, note, message, done, onConflict, recovery) {
     const controls = ['pause','unregister','apply','accept','enable']
         .map(id => document.getElementById('ts-' + id)).concat(subnetBoxes);
     if (document.getElementById('ts-pause').disabled || document.getElementById('ts-refresh').disabled) return;
@@ -214,19 +217,32 @@ async function applyChange(action, note, message, done) {
     enabled.forEach(control => control.disabled = true);
     note.className = '';
     note.textContent = message;
-    let result;
+    let result, warning;
     try {
-        const signal = AbortSignal.timeout(18000);
+        // Route changes normally take one poll. Show recovery advice promptly
+        // if the change cuts off the LAN, but allow longer for reconnection.
+        const signal = AbortSignal.timeout(onConflict ? 8000 : 18000);
         await requestService(action, signal);
         for (let i = 0; i < 15; ++i) {
             await new Promise(resolve => setTimeout(resolve, 1000));
             const data = await readStatus(signal);
+            if (onConflict && data.routeWarning?.action === action) { warning = data.routeWarning; break; }
             if (done(data)) { result = data; break; }
         }
     } catch (error) { /* A pause or logout may have closed this connection. */ }
     finally { enabled.forEach(control => control.disabled = false); }
+    if (warning) {
+        note.textContent = '';
+        return onConflict(warning);
+    }
     if (result) return refreshTailscaleStatus(result);
-    note.textContent = 'Change not confirmed. Refresh status from the LAN to check.';
+    if (recovery) {
+        note.className = 'recovery';
+        note.textContent = 'Change not confirmed.';
+        note.append(recovery);
+    } else {
+        note.textContent = 'Change not confirmed. Refresh status from the LAN to check.';
+    }
 }
 function changeConnection(action) {
     if (action === 'pause' && !window.confirm('Pause Tailscale on this router?\n\nThis disconnects remote access through Tailscale until you click Resume. Registration and settings are kept.')) return;
@@ -235,6 +251,34 @@ function changeConnection(action) {
     const states = {pause:['Stopped'], resume:['Running','Starting','NeedsLogin','NeedsMachineAuth'], logout:['NeedsLogin']};
     return applyChange('start_tailscale' + action, document.getElementById('ts-join-note'),
         message[action], data => states[action].includes(data.state));
+}
+// Build the advice before Apply: the router may be unreachable afterwards.
+function routeRecovery(ip) {
+    const p = document.createElement('p');
+    const admin = document.createElement('b');
+    admin.textContent = 'Tailscale Admin';
+    p.append('If you have lost local access, ');
+    if (ip) {
+        const address = document.createElement('b');
+        address.textContent = ip;
+        p.append('try connecting to the router via its Tailscale IP ', address, ', or ');
+    }
+    p.append('remove approval for conflicting routes on other devices in ', admin, '.');
+    return p;
+}
+function confirmRouteChange(warning, submit) {
+    const dialog = document.getElementById('ts-route-dialog');
+    const possible = warning.conflicts.some(c => !c.device);
+    document.getElementById('ts-possible').hidden = !possible;
+    document.getElementById('ts-known').hidden = possible;
+    document.getElementById('ts-conflicts').textContent = warning.conflicts.map(({cidr,device,withdraw}) =>
+        withdraw ? 'Withdraw ' + cidr + (device ? ' · also advertised by ' + device : '') :
+            'Accept ' + cidr + ' · primary router: ' + device).join('\n');
+    document.getElementById('ts-override').onclick = () => {
+        dialog.close();
+        return submit(warning.key);
+    };
+    dialog.showModal();
 }
 function configureSubnets(data) {
     clearTimeout(statusTimer);
@@ -256,7 +300,14 @@ function configureSubnets(data) {
     if (accept.disabled || !keepAccept) accept.checked = data.acceptRoutes === true;
     accept.defaultChecked = data.acceptRoutes === true;
     accept.onchange = changed;
-    document.getElementById('ts-accept-note').textContent = !known && running ? 'Route preference unavailable.' : '';
+    const acceptNote = document.getElementById('ts-accept-note');
+    acceptNote.className = '';
+    acceptNote.textContent = !known && running ? 'Route preference unavailable.' : '';
+    if (running && data.localConflicts?.length) {
+        acceptNote.className = 'warning';
+        acceptNote.textContent = 'Tailscale has a route to a directly connected network (' + data.localConflicts.join(', ') +
+            '). This may block local access to this router. Untick Accept routes and click Apply, or remove approval for the conflicting route in Tailscale Admin.';
+    }
     list.replaceChildren();
     subnetBoxes = choices.map(({cidr, kind, selected}) => {
         const label = document.createElement('label');
@@ -289,15 +340,21 @@ function configureSubnets(data) {
         const peer = flag();
         const advertise = subnetBoxes.some(edited);
         const bits = subnetBoxes.map(box => box.checked ? '1' : '0').join('');
-        const event = 'start_tailscaleroutes_' + peer + (advertise ? '_' + data.choiceKey + '_' + bits : '');
-        if (event.length > 255) {
-            result.textContent = 'Too many subnets for a Merlin service request.';
-            return;
+        const change = peer + (advertise ? '_' + data.choiceKey + '_' + bits : '');
+        const ip = data.ip || data.ip6;
+        function submit(reviewed) {
+            const event = 'start_tailscaleroutes_r' + Date.now() + '_' + (reviewed ? 'y' + reviewed + '_' : '') + change;
+            if (event.length > 255) {
+                result.textContent = 'Too many subnets for a Merlin service request.';
+                return;
+            }
+            return applyChange(event, result, 'Applying…', snapshot =>
+                snapshot.state === 'Running' && typeof snapshot.acceptRoutes === 'boolean' &&
+                (!advertise || choices.every((c,i) => snapshot.routes.includes(c.cidr) === (bits[i] === '1'))) &&
+                (peer === 'k' || snapshot.acceptRoutes === (peer === '1')),
+                warning => confirmRouteChange(warning, submit), reviewed ? routeRecovery(ip) : null);
         }
-        return applyChange(event, result, 'Applying…', snapshot =>
-            snapshot.state === 'Running' && typeof snapshot.acceptRoutes === 'boolean' &&
-            (!advertise || choices.every((c,i) => snapshot.routes.includes(c.cidr) === (bits[i] === '1'))) &&
-            (peer === 'k' || snapshot.acceptRoutes === (peer === '1')));
+        return submit();
     };
     note.className = '';
     note.textContent = !choices.length && running && known ? 'No subnets detected.' : '';
@@ -429,6 +486,7 @@ function refreshTailscaleStatus(snapshot) {
             showWarnings(null);
             subnetBoxes.forEach(box => box.disabled = true);
             get('accept').disabled = true;
+            get('accept-note').textContent = '';
             get('apply').disabled = true;
             setLogin(null);
             get('time').textContent = 'Status as of: n/a';
@@ -474,7 +532,7 @@ function refreshTailscaleStatus(snapshot) {
         </section>
     </main>
 </template>
-<dialog id="ts-choice" aria-labelledby="ts-choice-title">
+<dialog class="ts-dialog" id="ts-choice" aria-labelledby="ts-choice-title">
     <h2 id="ts-choice-title">Register this router with Tailscale?</h2>
     <div id="ts-list">
         <p>Saved route advertisements:</p>
@@ -489,6 +547,17 @@ function refreshTailscaleStatus(snapshot) {
     <div class="actions">
         <button type="button" class="button_gen" onclick="document.getElementById('ts-choice').close()">Cancel</button>
         <button type="button" class="button_gen" id="ts-confirm">Register</button>
+    </div>
+</dialog>
+<dialog class="ts-dialog" id="ts-route-dialog" aria-labelledby="ts-route-title">
+    <h2 id="ts-route-title">You may lose local access to this router</h2>
+    <strong id="ts-conflicts"></strong>
+    <p id="ts-possible" hidden>If another Tailscale device advertises the same subnet, this router may send replies through that device instead of your LAN, even if the device is offline.</p>
+    <p id="ts-known">With <b>Accept routes</b> enabled, this router may send local traffic through another Tailscale device, even if it’s offline.</p>
+    <p>To avoid this, cancel and untick <b>Accept routes</b>.</p>
+    <div class="actions">
+        <button type="button" class="button_gen" autofocus onclick="document.getElementById('ts-route-dialog').close()">Cancel</button>
+        <button type="button" class="button_gen" id="ts-override">Apply anyway</button>
     </div>
 </dialog>
 <div id="TopBanner"></div><div id="Loading" class="popup_bg"></div>

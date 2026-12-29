@@ -184,6 +184,11 @@ status() {
     prefs=$(route_prefs) || prefs='{"routes":[],"acceptRoutes":null}'
     routes=$(printf '%s' "$prefs" | jq -c '.routes')
     choices=$(subnet_choices "$routes")
+    # Table 52 precedes the main table. A peer can become primary after Apply,
+    # so check installed tunnel routes even when no changes are pending.
+    tunnel_routes=$({ ip -4 route show table 52 dev tailscale0 2>/dev/null || :
+        ip -6 route show table 52 dev tailscale0 2>/dev/null || :; } |
+        awk '$1 ~ /\// {print $1}' | jq -Rsc 'split("\n")')
     v4=$(cat /proc/sys/net/ipv4/ip_forward 2>/dev/null || :)
     v6=$(cat /proc/sys/net/ipv6/conf/all/forwarding 2>/dev/null || :)
     bridge=false
@@ -202,7 +207,8 @@ status() {
         tunnel6=unknown
     fi
     # Escape markup in health messages before serving the JSON as an ASP file.
-    connection_status | jq -re --argjson choices "$choices" --arg choiceKey "$(route_key "$choices")" --arg v4 "$v4" --arg v6 "$v6" \
+    connection_status | jq -re --argjson warning "${1:-null}" --argjson choices "$choices" --arg choiceKey "$(route_key "$choices")" --arg v4 "$v4" --arg v6 "$v6" \
+        --argjson tunnelRoutes "$tunnel_routes" \
         --argjson checked "$(file_time /jffs/tailscale/last-check)" --argjson updated "$(file_time /jffs/tailscale/current)" \
         --arg tunnel6 "$tunnel6" --argjson bridge "$bridge" \
         --argjson prefs "$prefs" --arg routeKey "$(route_key "$routes")" '
@@ -222,13 +228,15 @@ status() {
          ip6State: (if $tunnel6 == "routerDisabled" or $tunnel6 == "disabled" or $tunnel6 == "unknown" then $tunnel6
              elif $active6 then "active" elif $ip6 then "inactive" else null end),
          choices: $choices, choiceKey: $choiceKey, routes: $routes, routeKey: $routeKey, acceptRoutes: $prefs.acceptRoutes,
+         localConflicts: [$choices[] | select(.kind=="LAN" or .kind=="WAN") | .cidr as $net |
+             select(($tunnelRoutes | index($net)) != null) | $net],
          unapproved: (if $s.BackendState == "Running" and $s.Self.Online == true and
              ($s.Self.AllowedIPs | type == "array" and length > 0)
              then ([$choices[] | select(.selected) | .cidr] - $s.Self.AllowedIPs) else null end),
          forwardingDisabled: [
              if $v4 == "0" and any($routes[]; contains(":") | not) then "IPv4" else empty end,
              if $v6 == "0" and any($routes[]; contains(":")) then "IPv6" else empty end
-         ]} | @json | gsub("<"; "\\u003c")
+         ]} + (if $warning then {routeWarning:$warning} else {} end) | @json | gsub("<"; "\\u003c")
     ' > "$web/tailscale-merlin.$$.asp"
     mv "$web/tailscale-merlin.$$.asp" "$web/tailscale-merlin.asp"
 }
@@ -284,6 +292,23 @@ release_forwarding() {
     esac
 }
 
+# A backup can be absent from peers’ AllowedIPs even when online and approved.
+# Warn on connected subnet withdrawal anyway. For Accept alone require a primary.
+route_conflicts() {
+    api status | jq -ce --argjson choices "$1" --arg bits "$2" --arg accept "$3" '
+        select(.BackendState=="Running") | .Peer as $peers |
+        [$choices | to_entries[] | .key as $i | .value |
+            .cidr as $net | (.kind=="LAN" or .kind=="WAN") as $connected |
+            (.selected and $bits[$i:$i+1]=="0") as $withdraw |
+            select($withdraw or ($accept=="1" and $connected)) |
+            [$peers[]? | select(((.PrimaryRoutes // []) | index($net) != null) or
+                ($withdraw and ((.AllowedIPs // []) | index($net) != null))) |
+                ((.DNSName // "") | split(".")[0]) // "another device"] as $names |
+            (if $withdraw and $connected and $names==[] then null else $names[] end) as $device |
+            {cidr:$net, withdraw:$withdraw, device:$device}]
+        | unique_by(.cidr,.device)'
+}
+
 # Rebuild the list under lock. The browser supplies only the Accept flag and,
 # for advertisement changes, a digest of the displayed choices and one bit each.
 route() {
@@ -292,12 +317,19 @@ route() {
     flock -x 7
     api 'status?peers=false' | jq -e '.BackendState=="Running"' >/dev/null || exit 1
     request=$1
+    # A request ID distinguishes this response from an earlier cancelled Apply.
+    case $request in r[0-9]*_*) request=${request#*_};; esac
+    reviewed=
+    case $request in y*_*) reviewed=${request%%_*}; request=${request#*_};; esac
     accept=${request%%_*}
+    prefs=$(route_prefs) || exit 1
+    routes=$(printf '%s' "$prefs" | jq -ce '.routes') || exit 1
+    choices=$(subnet_choices "$routes") || exit 1
+    bits=
+    action=$1
     set --
     case $request in
         [01k]_*)
-            routes=$(advertised_routes) || exit 1
-            choices=$(subnet_choices "$routes") || exit 1
             bits=${request##*_}
             case $bits in ''|*[!01]*) exit 1;; esac
             [ "$choices" != '[]' ] && [ "$request" = "${accept}_$(route_key "$choices")_$bits" ] || exit 1
@@ -309,6 +341,19 @@ route() {
         [01]) ;;
         *) exit 1;;
     esac
+    if [ "$accept" = 1 ] || { [ "$accept" = k ] && printf '%s' "$prefs" | jq -e '.acceptRoutes' >/dev/null; }; then
+        conflicts=$(route_conflicts "$choices" "$bits" "$accept") || exit 1
+        if [ "$conflicts" != '[]' ]; then
+            # Do not let an earlier confirmation cover a different change or peer.
+            key=$(route_key "$request:$conflicts")
+            if [ "$reviewed" != "y$key" ]; then
+                warning=$(jq -cn --arg action "start_tailscaleroutes_$action" --arg key "$key" \
+                    --argjson conflicts "$conflicts" '{action:$action,key:$key,conflicts:$conflicts}')
+                status "$warning"
+                return
+            fi
+        fi
+    fi
     case $accept in
         1) set -- "$@" --accept-routes=true;;
         0) set -- "$@" --accept-routes=false;;

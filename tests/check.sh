@@ -63,6 +63,10 @@ nvram() { case $2 in sw_mode) echo "${MODE:-3}";; wlc_psta) echo "${PSTA:-1}";; 
 logger() { :; }
 echo 0 > "$T/ipv4"
 ip() {
+    if [ "${5:-}" = 52 ]; then
+        [ "$1" = -4 ] && [ -f "$T/table52" ] && cat "$T/table52"
+        return 0
+    fi
     case $1 in
         -6) [ "$2" = addr ] && [ -f "$T/tunnel6" ] && cat "$T/tunnel6";;
         -4) cat "$T/net";;
@@ -164,6 +168,54 @@ NET
     if (route "1_${id}_1"); then exit 1; fi
     [ ! -s "$T/calls" ]
 )
+# An offline backup matters when withdrawing, not when accepting routes.
+# Check at Apply time and repeat the warning if the competing peer changes.
+(
+    snapshot=$web/tailscale-merlin.asp
+    echo '{"AdvertiseRoutes":["192.168.4.0/23"],"RouteAll":false}' > "$T/prefs"
+    echo '{"BackendState":"Running","Peer":{"x":{"DNSName":"mac.example.","Online":false,"AllowedIPs":["192.168.4.0/23"]}}}' > "$T/health"
+    (route r11_1)
+    grep -Fxq 'cli set --accept-routes=true' "$T/calls"
+    : > "$T/calls"
+    change=k_$(choice_key)_0
+    (route "r12_$change")
+    jq -e --arg event "start_tailscaleroutes_r12_$change" '.routeWarning.action==$event and
+        .routeWarning.conflicts==[{cidr:"192.168.4.0/23",device:"mac",withdraw:true}]' "$snapshot" >/dev/null
+    old=$(jq -er .routeWarning.key "$snapshot")
+    echo '{"BackendState":"Running","Peer":{"y":{"DNSName":"other.example.","PrimaryRoutes":["192.168.4.0/23"]}}}' > "$T/health"
+    (route "r13_y${old}_$change")
+    [ ! -s "$T/calls" ]
+    key=$(jq -er .routeWarning.key "$snapshot")
+    [ "$key" != "$old" ]
+    (route "r14_y${key}_$change")
+    [ "$(cat "$T/calls")" = 'cli set --advertise-routes=' ]
+    jq -e '.routeWarning==null' "$snapshot" >/dev/null
+    : > "$T/calls"
+    echo '{"AdvertiseRoutes":null,"RouteAll":false}' > "$T/prefs"
+    (route r15_1)
+    jq -e '.routeWarning.conflicts==[{cidr:"192.168.4.0/23",device:"other",withdraw:false}]' "$snapshot" >/dev/null
+    [ ! -s "$T/calls" ]
+    echo '{"AdvertiseRoutes":["192.168.4.0/23"],"RouteAll":true}' > "$T/prefs"
+    (route "r16_0_$(choice_key)_0")
+    [ "$(cat "$T/calls")" = 'cli set --advertise-routes= --accept-routes=false' ]
+    rm "$T/health"
+)
+# A backup may be invisible to the primary. Warn even without a peer match,
+# but not for an undetected route alone or a change that disables acceptance.
+(
+    echo '{"AdvertiseRoutes":["192.168.4.0/23"],"RouteAll":true}' > "$T/prefs"
+    : > "$T/calls"
+    change=k_$(choice_key)_0
+    (route "r17_$change")
+    [ ! -s "$T/calls" ]
+    jq -e '.routeWarning.conflicts==[{cidr:"192.168.4.0/23",device:null,withdraw:true}]' "$web/tailscale-merlin.asp" >/dev/null
+    key=$(jq -er .routeWarning.key "$web/tailscale-merlin.asp")
+    (route "r18_y${key}_$change")
+    [ "$(cat "$T/calls")" = 'cli set --advertise-routes=' ]
+    choices='[{"cidr":"192.168.4.0/23","kind":"WAN","selected":true},{"cidr":"10.0.0.0/8","kind":"","selected":true}]'
+    [ "$(route_conflicts "$choices" 10 k)" = '[]' ]
+    route_conflicts "$choices" 00 1 | jq -e 'length==1 and .[0].cidr=="192.168.4.0/23"' >/dev/null
+)
 # Manual AP repair: bind to all current advertisements, not the LAN.
 (
     PSTA=0
@@ -218,6 +270,14 @@ echo '{"AdvertiseRoutes":["192.168.4.0/23"]}' > "$T/prefs"
 # Accepting peer routes and pausing must preserve our own advertisements.
 (route 1)
 grep -Fxq 'cli set --accept-routes=true' "$T/calls"
+# A change of primary can redirect a connected subnet without any local edit.
+printf '%s\n' '192.168.4.0/23 dev tailscale0' '10.0.0.0/8' '100.64.0.2' > "$T/table52"
+status
+jq -e '.localConflicts == ["192.168.4.0/23"]' "$web/tailscale-merlin.asp" >/dev/null
+echo '10.0.0.0/8' > "$T/table52"
+status
+jq -e '.localConflicts == []' "$web/tailscale-merlin.asp" >/dev/null
+rm "$T/table52"
 cp "$T/prefs" "$T/initial"
 (connection pause)
 jq -e '.state == "Stopped" and .warnings == [] and .acceptRoutes and .routes == ["192.168.4.0/23"]' "$web/tailscale-merlin.asp" >/dev/null

@@ -11,7 +11,7 @@ function subnetData(routes, subnet = lanCIDR) {
     return {routes, choiceKey:key, unapproved:[], choices:subnet ? [{kind:'LAN', cidr:subnet, selected:routes.includes(subnet)}] : []};
 }
 function mockDocument(fields) {
-    const element = () => ({children:[], append(...items) { this.children.push(...items); }, replaceChildren() { this.children = []; }});
+    const element = () => ({children:[], append(...items) { this.children.push(...items); }, replaceChildren(...items) { this.children = items; }});
     return {createElement:element, getElementById(id) { return fields[id] ??= element(); }};
 }
 async function test(routes, consent, error, blocked = false, subnet = '192.168.1.0/24', lanOnly = false) {
@@ -210,8 +210,9 @@ async function testRouting() {
     ctx.fetch = async (path, options) => {
         if (path !== '/applyapp.cgi') return fetch(path, options);
         const action = options.body.get('rc_service');
-        actions.push(action);
-        switch (action) {
+        const command = action.replace(/_r[0-9]+_/, '_');
+        actions.push(command);
+        switch (command) {
             case 'start_tailscalefwd_123456789abc': data.forwardingDisabled = []; break;
             case 'start_tailscalepause': data.state = 'Stopped'; break;
             case 'start_tailscaleresume': data.state = 'Running'; break;
@@ -257,6 +258,13 @@ async function testRouting() {
     await enable.onclick();
     assert.equal(actions[4], 'start_tailscalefwd_123456789abc');
     assert(enable.hidden && box().checked && !accept.checked);
+    const note = fields['ts-accept-note'];
+    await ctx.refreshTailscaleStatus({...data, acceptRoutes:true, localConflicts:[lanCIDR]});
+    assert.equal(note.className,'warning');
+    assert(note.textContent.includes(lanCIDR) && note.textContent.includes('local access'));
+    assert(apply.disabled);
+    await ctx.refreshTailscaleStatus({...data, acceptRoutes:true, localConflicts:[]});
+    assert.equal(note.textContent,'');
     await ctx.refreshTailscaleStatus({...data, acceptRoutes:null});
     assert(accept.disabled && apply.disabled);
     await ctx.refreshTailscaleStatus({...data, state:'NoState', online:false});
@@ -284,7 +292,7 @@ async function testSubnetChoices() {
     ctx.fetch = async (path, options) => {
         if (path !== '/applyapp.cgi') return fetch(path,options);
         const action = options.body.get('rc_service');
-        actions.push(action);
+        actions.push(action.replace(/_r[0-9]+_/, '_'));
         data.choices.pop();
         data.routes = data.routes.filter(route => route !== old);
         return {json:async () => ({run_service:action})};
@@ -298,6 +306,62 @@ async function testSubnetChoices() {
     data.choices[0].cidr = '192.168.50.0/24';
     await ctx.refreshTailscaleStatus();
     assert(!box().checked && apply.disabled);
+}
+async function testRouteWarning(withdraw,device = 'mac',failure = '') {
+    const {ctx, fields, data, box} = await reload(null,withdraw ? [lanCIDR] : []);
+    const ip = '100.64.12.34';
+    Object.assign(data,{state:'Running',acceptRoutes:withdraw,ip});
+    const dialog = fields['ts-route-dialog'] = {showModal() { this.open = true; }, close() { this.open = false; }};
+    await ctx.refreshTailscaleStatus();
+    const input = withdraw ? box() : fields['ts-accept'];
+    input.checked = !withdraw;
+    input.onchange();
+    const actions = [], fetch = ctx.fetch;
+    ctx.URLSearchParams = URLSearchParams;
+    const deadlines = [];
+    ctx.AbortSignal = {timeout(ms) { deadlines.push(ms); return AbortSignal.timeout(ms); }};
+    ctx.setTimeout = fn => fn();
+    ctx.fetch = async (path, options) => {
+        if (path !== '/applyapp.cgi') return fetch(path,options);
+        const action = options.body.get('rc_service');
+        actions.push(action);
+        if (action.includes('_y' + key + '_')) {
+            if (failure === 'disconnect') throw Error('Disconnected');
+            if (failure === 'timeout') return {json:async () => ({run_service:action})};
+            Object.assign(data,subnetData([]),{routeWarning:null,acceptRoutes:true});
+        } else {
+            data.routeWarning = {action,key,conflicts:[{cidr:lanCIDR,device,withdraw}]};
+        }
+        return {json:async () => ({run_service:action})};
+    };
+    const apply = fields['ts-apply'];
+    await apply.onclick();
+    assert(dialog.open && !apply.disabled && !input.disabled);
+    const text = p => p.children.map(item => item.textContent ?? item).join('');
+    assert(!fields['ts-recovery']);
+    assert.equal(fields['ts-possible'].hidden,!!device);
+    assert.equal(fields['ts-known'].hidden,!device);
+    assert.equal(fields['ts-conflicts'].textContent,withdraw ? 'Withdraw ' + lanCIDR + (device ? ' · also advertised by mac' : '') :
+        'Accept ' + lanCIDR + ' · primary router: mac');
+    dialog.close();
+    assert.equal(actions.length,1);
+    assert.equal(input.checked,!withdraw);
+    await apply.onclick();
+    await fields['ts-override'].onclick();
+    assert(!dialog.open);
+    const note = fields['ts-apply-note'];
+    if (failure) {
+        assert(!apply.disabled);
+        assert.equal(note.textContent,'Change not confirmed.');
+        const advice = text(note.children[0]);
+        assert(advice.includes('Tailscale IP ' + ip) && advice.includes('Tailscale Admin'));
+    } else {
+        assert(apply.disabled);
+        assert.equal(note.textContent,'');
+    }
+    assert.deepEqual(deadlines,[8000,8000,8000]);
+    assert.equal(actions.length,3);
+    assert.equal(actions[2].replace(/^start_tailscaleroutes_r[0-9]+_/,''),'y' + key + '_' + (withdraw ? 'k_' + key + '_0' : '1'));
 }
 async function testControls() {
     const {ctx, fields, data, box} = await reload(null);
@@ -358,6 +422,11 @@ async function testControls() {
     await testControls();
     await testRouting();
     await testSubnetChoices();
+    await testRouteWarning(true);
+    await testRouteWarning(true,null);
+    await testRouteWarning(false);
+    await testRouteWarning(true,null,'timeout');
+    await testRouteWarning(false,'mac','disconnect');
     await testPageLoad();
     await testRefresh();
     const until = Date.now()/1000 + 45;
