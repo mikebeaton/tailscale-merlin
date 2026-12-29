@@ -90,7 +90,7 @@ register() {
         if [ -f "$title" ] && [ "$(cat "$title")" = Tailscale ]; then rm "$title"; fi
     fi
     flock -u 8
-    cru a TailscaleStatus "* * * * * $dir/ui.sh status"
+    cru a TailscaleStatus "* * * * * /jffs/scripts/tailscale-merlin rotate-log; $dir/ui.sh status"
     echo "Merlin menu: Advanced Settings > Tailscale ($url)"
 }
 

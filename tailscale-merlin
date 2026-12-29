@@ -98,7 +98,9 @@ start() {
         mkdir -p /dev/net
         [ -c /dev/net/tun ] || mknod /dev/net/tun c 10 200
     fi
-    nohup "$1/tailscaled" --tun=tailscale0 --statedir="$state" 9>&- </dev/null >"$run/daemon.log" 2>&1 &
+    # Start clean, then append so writes follow the new end after rotation.
+    : > "$run/daemon.log"
+    nohup "$1/tailscaled" --tun=tailscale0 --statedir="$state" 9>&- </dev/null >>"$run/daemon.log" 2>&1 &
     echo "$!" > "$run/pid"
     # Wait for the saved preferences without holding up Merlin or inheriting
     # the service lock: UI route changes take route.lock before this lock.
@@ -106,6 +108,21 @@ start() {
         nohup /jffs/addons/tailscale-merlin/ui.sh restore 9>&- </dev/null >/dev/null 2>&1 &
     fi
 }
+
+log_limit=1048576
+save_log() {
+    if tail -c "$log_limit" "$run/daemon.log" > "$1.new" && mv -f "$1.new" "$1"; then
+        return 0
+    fi
+    rm -f "$1.new"
+    return 1
+}
+rotate_log() {
+    [ -s "$run/daemon.log" ] || return 0
+    [ "$(wc -c < "$run/daemon.log")" -ge "$log_limit" ] || return 0
+    save_log "$run/daemon.log.1" && : > "$run/daemon.log"
+}
+
 # An online router can have persistent warnings unrelated to an update.
 # Compare both the candidate and any rollback with the pre-update state.
 online_warnings() {
@@ -180,7 +197,7 @@ update() {
         mv "$state/current.new" "$state/current"
         log "Updated to $("$candidate/tailscale" version | head -1)"
     else
-        cp "$run/daemon.log" "$run/failed.log" || :
+        save_log "$run/failed.log" || :
         stop
         start "$active"
         wait_healthy "$active" "$before" || fail 'Rollback failed; check daemon.log'
@@ -234,12 +251,16 @@ case ${1:-} in
         . /jffs/addons/tailscale-merlin/uninstall.sh
         confirm_uninstall
         ;;
-    start|stop|mount|unmount|install|cli|update|check) ;;
+    start|stop|mount|unmount|install|cli|update|check|rotate-log) ;;
     *) fail "Usage: $self install|start|stop|cli ...|update|uninstall";;
 esac
 mkdir -p "$run"
 exec 9>"$run/lock"
-if [ "$1" = update ]; then flock -n 9 || fail 'Service busy'; else flock -x 9; fi
+case $1 in
+    rotate-log) flock -n 9 || exit 0; rotate_log; exit 0;;
+    update) flock -n 9 || fail 'Service busy';;
+    *) flock -x 9;;
+esac
 grep -Eq ' /jffs (jffs2|ubifs) rw,' /proc/mounts || fail 'JFFS not mounted'
 if [ "$1" = install ]; then
     [ "$(uname -m)" = aarch64 ] || fail 'ARM64 required'

@@ -3,7 +3,7 @@
 set -eu
 t=$(mktemp -d)
 trap 'rm -rf "$t"' EXIT
-sed -n '/^manifest() {/,/^}/p; /^online_warnings() {/,/^# Merlin may mount/p' tailscale-merlin > "$t/functions"
+sed -n '/^manifest() {/,/^}/p; /^log_limit=/,/^# Merlin may mount/p' tailscale-merlin > "$t/functions"
 . "$t/functions"
 usb=$t/usb-drive; base=$usb/.tailscale; state=$t/state; run=$t/update-run
 slot=a; active=$base/a; uuid=abcd
@@ -18,6 +18,26 @@ curl() { echo corrupt > "$file"; }
 if (install) > "$run/output" 2>&1; then exit 1; fi
 grep -q 'Archive checksum mismatch' "$run/output"
 [ ! -e "$base" ] && [ ! -e "$state/current" ] || exit 1
+
+# Keep only the latest bytes and let the open writer continue after rotation.
+(
+    log_limit=8
+    exec 3>>"$run/daemon.log"
+    printf 0123456789 >&3
+    rotate_log
+    [ "$(cat "$run/daemon.log.1")" = 23456789 ]
+    [ ! -s "$run/daemon.log" ]
+    printf next >&3
+    rotate_log
+    [ "$(cat "$run/daemon.log")" = next ]
+    printf line >&3
+    if (tail() { return 1; }; rotate_log); then exit 1; fi
+    [ "$(cat "$run/daemon.log.1")" = 23456789 ]
+    [ "$(cat "$run/daemon.log")" = nextline ]
+    rotate_log
+    [ "$(cat "$run/daemon.log.1")" = nextline ]
+    [ ! -s "$run/daemon.log" ]
+)
 
 # Model the updater's replacement by rename, not a write through a hard link.
 mkdir -p "$active"
@@ -84,9 +104,12 @@ cmp "$run/original" "$state/current"
 
 # A new warning must restore the original executable and keep its manifest.
 mode=upgrade
+log_limit=8
+printf 'failed update' > "$run/daemon.log"
 echo '{"BackendState":"Running","Self":{"Online":true},"Health":["old","new"]}' > "$base/b.report"
 if (update) 2> "$run/error"; then exit 1; fi
 grep -q 'previous version restored' "$run/error"
+[ "$(cat "$run/failed.log")" = 'd update' ]
 [ "$(date -r "$state/current" +%s)" = "$installed" ]
 printf 'stop\nb\nstop\na\n' | cmp - "$run/events"
 [ "$(cat "$run/exe")" = "$active/tailscaled" ]
