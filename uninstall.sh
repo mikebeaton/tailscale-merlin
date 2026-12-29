@@ -2,17 +2,64 @@
 # Run through the service so removal uses the same USB, checksum and PID checks.
 if [ "${0##*/}" = uninstall.sh ]; then exec /jffs/scripts/tailscale-merlin uninstall; fi
 
+owns_forwarding() {
+    [ -f "$run/forwarding" ] && [ "$(nvram get sw_mode)" = 3 ] &&
+        [ "$(nvram get wlc_psta)" = 1 ] && [ "$(cat /proc/sys/net/ipv4/ip_forward)" = 1 ]
+}
+
 confirm_uninstall() {
     echo 'Uninstall tailscale-merlin? Use a local connection, not Tailscale.'
     echo 'This stops Tailscale and deletes its local device keys, settings and USB binaries.'
     echo 'It does not remove the device from Tailscale Admin.'
+    exec 4</dev/tty
     printf 'Type uninstall to continue: '
-    if ! IFS= read -r answer </dev/tty || [ "$answer" != uninstall ]; then
+    if ! IFS= read -r answer <&4 || [ "$answer" != uninstall ]; then
         echo 'Cancelled.'
         exit 1
     fi
+    restore_forwarding=false
+    if owns_forwarding; then
+        echo 'tailscale-merlin enabled IPv4 forwarding in Media Bridge mode.'
+        echo 'Choose n to leave it on if another service needs it. Either choice uninstalls Tailscale.'
+        while :; do
+            printf 'Turn off IPv4 forwarding (recommended)? [Y/n] '
+            IFS= read -r answer <&4 || fail 'No answer; uninstall cancelled'
+            case $answer in
+                ''|[Yy]|[Yy][Ee][Ss]) restore_forwarding=true; break;;
+                [Nn]|[Nn][Oo]) break;;
+            esac
+        done
+    fi
+    exec 4<&-
     exec 6>/tmp/tailscale-merlin-install.lock
     flock -n 6 || fail 'Another install or uninstall is running'
+}
+
+# Only remove known Tailscale files. Never follow a link into another tree.
+clean_state() {
+    if [ ! -L "$state/dns-cache" ]; then
+        rm -f "$state/dns-cache/dns-controlplane.tailscale.com.json"
+        rmdir "$state/dns-cache" 2>/dev/null || :
+    fi
+    if [ ! -L "$state/profile-data" ]; then
+        for profile in "$state"/profile-data/????; do
+            [ -d "$profile" ] && [ ! -L "$profile" ] || continue
+            case ${profile##*/} in *[!0-9a-f]*) continue;; esac
+            # Tailscale hex-encodes each preference key as its filename.
+            for key in favorites/6661766f7269746573 service-client-prefs/736572766963652d636c69656e742d7072656673; do
+                folder=$profile/${key%/*}
+                [ ! -L "$folder" ] || continue
+                rm -f "$profile/$key"
+                rmdir "$folder" 2>/dev/null || :
+            done
+            rmdir "$profile" 2>/dev/null || :
+        done
+        rmdir "$state/profile-data" 2>/dev/null || :
+    fi
+    # Taildrop: rmdir only, so received files always survive.
+    if [ ! -L "$state/files" ]; then
+        rmdir "$state"/files/* "$state/files" 2>/dev/null || :
+    fi
 }
 
 uninstall() {
@@ -35,9 +82,16 @@ uninstall() {
     echo 'Stopping Tailscale and removing its hooks and schedules...'
     stop
     if pidof tailscaled >/dev/null; then fail 'A tailscaled process is still running'; fi
+    if $restore_forwarding && owns_forwarding; then
+        echo 0 > /proc/sys/net/ipv4/ip_forward || echo 'Reboot to restore normal IPv4 forwarding.'
+    fi
+    rm -f "$run/forwarding"
     apply_hooks remove
     cru d "$job"
     cru d TailscaleStatus
+    if ! "$addon/ui.sh" remove-menu "$tmp"; then
+        echo 'Could not safely remove the Tailscale menu entry. Reboot to clear it.'
+    fi
     if grep -q 'id="ts-status"' "$web/Tailscale_Merlin.asp" 2>/dev/null; then
         rm -f "$web/Tailscale_Merlin.asp"
     fi
@@ -48,6 +102,7 @@ uninstall() {
             rmdir "$slot" 2>/dev/null || :
         fi
     done
+    clean_state
     rm -f "$state/current" "$state/current.new" "$state/forward-lan" "$state/tailscaled.state" \
         "$state/derpmap.cached.json" "$state/tailscaled.log.conf" "$state/tailscaled.log1.txt" "$state/tailscaled.log2.txt"
     rm -f "$addon/Tailscale_Merlin.asp" "$addon/ui.sh" "$addon/hooks.sh" "$addon/uninstall.sh" "$service"
@@ -55,5 +110,5 @@ uninstall() {
         rmdir "$dir" 2>/dev/null || echo "Left remaining files in $dir for you to review."
     done
     echo 'Uninstalled. Remove the device in Tailscale Admin if still listed.'
-    echo 'Reboot to clear the menu and restore normal IP forwarding.'
+    echo 'Refresh Merlin to update the menu.'
 }

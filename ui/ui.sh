@@ -9,6 +9,46 @@ menu=/www/require/modules/menuTree.js
 page=Tailscale_Merlin.asp
 url=/user/$page
 
+menu_entry() {
+    cat <<JS
+var tools = menuTree.list.findIndex(function (item) {
+    return item.tab.some(function (tab) { return tab.url === "Main_Analysis_Content.asp"; });
+});
+if (tools !== -1) {
+    menuTree.list.splice(tools + 1, 0, {menuName: "Tailscale", index: "menu_Tailscale",
+        tab: [{url: "$url", tabName: "Tailscale"}]});
+    var dots = document.createElement("style");
+    dots.textContent = ".menu_Tailscale:before{content:'';display:block;position:relative;top:15px;left:15px;width:6px;height:6px;border-radius:50%;background:#fff;box-shadow:-9px 0 #fff,9px 0 #fff,0 9px #fff,-9px -9px #ffffff66,0 -9px #ffffff66,9px -9px #ffffff66,-9px 9px #ffffff66,9px 9px #ffffff66}";
+    document.head.appendChild(dots);
+}
+JS
+}
+
+# The uninstaller holds addonwebui.lock. Only remove our exact, unique block
+# from the shared file that is actually mounted, never from a stale copy.
+remove_menu() {
+    shared=/tmp/menuTree.js
+    [ -f "$menu" ] || exit 1
+    if ! grep -Fq 'menu_Tailscale' "$menu"; then return; fi
+    [ ! -L "$shared" ] && [ "$shared" -ef "$menu" ] || exit 1
+    [ "$(grep -Fc " $menu " /proc/mounts)" = 1 ] || exit 1
+    menu_entry > "$1/entry"
+    first=$(grep -nFx "$(head -n 1 "$1/entry")" "$menu" | cut -d: -f1)
+    case $first in ''|*[!0-9]*) exit 1;; esac
+    last=$((first + $(wc -l < "$1/entry") - 1))
+    sed -n "${first},${last}p" "$menu" | cmp -s - "$1/entry" || exit 1
+    sed "${first},${last}d" "$menu" > "$1/clean"
+    if grep -Fq 'menu_Tailscale' "$1/clean"; then exit 1; fi
+
+    # Keep the original available for rollback until the new menu is live.
+    umount "$menu"
+    if ! cmp -s "$1/clean" "$menu" && ! mount -o bind "$1/clean" "$menu"; then
+        mount -o bind "$shared" "$menu"
+        exit 1
+    fi
+    mv -f "$1/clean" "$shared"
+}
+
 register() {
     nvram get rc_support | grep -qw am_addons || exit 1
     exec 8>/tmp/addonwebui.lock
@@ -34,18 +74,7 @@ register() {
         # Insert after Network Tools, preserving other add-ons and the stock CSS.
         {
             sed '/^return menuTree;/,$d' "$menu"
-            cat <<JS
-var tools = menuTree.list.findIndex(function (item) {
-    return item.tab.some(function (tab) { return tab.url === "Main_Analysis_Content.asp"; });
-});
-if (tools !== -1) {
-    menuTree.list.splice(tools + 1, 0, {menuName: "Tailscale", index: "menu_Tailscale",
-        tab: [{url: "$url", tabName: "Tailscale"}]});
-    var dots = document.createElement("style");
-    dots.textContent = ".menu_Tailscale:before{content:'';display:block;position:relative;top:15px;left:15px;width:6px;height:6px;border-radius:50%;background:#fff;box-shadow:-9px 0 #fff,9px 0 #fff,0 9px #fff,-9px -9px #ffffff66,0 -9px #ffffff66,9px -9px #ffffff66,-9px 9px #ffffff66,9px 9px #ffffff66}";
-    document.head.appendChild(dots);
-}
-JS
+            menu_entry
             sed -n '/^return menuTree;/,$p' "$menu"
         } > /tmp/menuTree.js.new
     fi
@@ -292,6 +321,7 @@ case ${1:-} in
     logout) logout;;
     ready) ready;;
     boot) register; status;;
+    remove-menu) remove_menu "$2";;
     status) status;;
     *) echo "Usage: $0 boot|ready|setup|logout|status|route start/stop event" >&2; exit 1;;
 esac

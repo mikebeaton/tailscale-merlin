@@ -67,9 +67,11 @@ Leave the selected USB drive connected. SSH into the router from the LAN, **not 
 /jffs/scripts/tailscale-merlin uninstall
 ```
 
-Type `uninstall` to confirm. This stops Tailscale, deletes its local keys, settings and USB binaries, and removes the integration’s scripts, scheduled jobs and hook entries. It leaves other add-ons in place.
+Type `uninstall` to confirm. This stops Tailscale, deletes its local keys, settings and USB binaries, and removes the integration’s scripts, scheduled jobs and hook entries. It keeps received Taildrop files and leaves other add-ons in place.
 
-Remove the router from [Machines](https://login.tailscale.com/admin/machines) if it’s still listed. Reboot to clear the menu entry and restore Merlin’s normal forwarding settings.
+In Media Bridge mode, if tailscale-merlin enabled IPv4 forwarding during this boot, the uninstaller asks whether to turn it off. Press **Enter** to turn it off (recommended), or type `n` to leave it on if another service needs it. Either choice continues the uninstall.
+
+Remove the router from [Machines](https://login.tailscale.com/admin/machines) if it’s still listed. Refresh Merlin to update the menu. No reboot is normally needed.
 
 ## Test builds
 

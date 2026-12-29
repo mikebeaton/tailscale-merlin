@@ -16,10 +16,11 @@ case ${0##*/} in
     # Merlin also ships /usr/sbin/sh (memaccess), which can return success.
     sh) echo "$*" >> "$ROOT/wrong-shell";;
     uname) echo aarch64;;
-    nvram) case $2 in jffs2_scripts) echo 1;; rc_support) echo am_addons;; *) echo 0;; esac;;
+    nvram) case $2 in jffs2_scripts) echo 1;; rc_support) echo am_addons;; sw_mode) echo "${MODE:-3}";; wlc_psta) echo 1;; *) echo 0;; esac;;
     blkid) echo "dev: UUID=\"${USB_ID:-abcd}\"";;
     pidof) exit 1;;
-    mount) cp "$3" "$4";;
+    mount) ln -f "$3" "$4" && echo "tmpfs $4 tmpfs rw" >> "$ROOT/proc/mounts";;
+    umount) rm "$1" && cp "$ROOT/stock" "$1" && sed '/menuTree/d' "$ROOT/proc/mounts" > "$ROOT/new" && mv "$ROOT/new" "$ROOT/proc/mounts";;
     curl) echo '{"BackendState":"Running","AdvertiseRoutes":[]}';;
     cru) echo "$*" >> "$ROOT/jobs";;
     flock|logger|ip) :;;
@@ -28,7 +29,7 @@ esac
 MOCK
 chmod +x "$root/bin/mock"
 export ROOT=$root
-for cmd in sh uname nvram blkid pidof mount curl cru flock logger ip; do ln -s mock "$root/bin/$cmd"; done
+for cmd in sh uname nvram blkid pidof mount umount curl cru flock logger ip; do ln -s mock "$root/bin/$cmd"; done
 # Relocate absolute paths, mock volume detection and stub start().
 # Never run a daemon, change a real mount, or issue network requests.
 sed -e "s@/tmp/@$root/tmp/@g" \
@@ -41,10 +42,15 @@ volumes() { echo "/dev/sda1 $ROOT/tmp/mnt/USB ext4 rw"; }' \
     echo started >> "$ROOT/started"; return' install.sh > "$root/install"
 echo 'tmpfs /jffs ubifs rw,relatime' > "$root/proc/mounts"
 printf 'url: "Main_Analysis_Content.asp"\nreturn menuTree;\n' > "$menu"
-echo client > "$base/a/tailscale"
-echo server > "$base/a/tailscaled"
-(echo 'a abcd'; cd "$base"; openssl dgst -sha256 -r a/tailscale a/tailscaled) > "$state/current"
-echo private > "$state/tailscaled.state"
+cp "$menu" "$root/stock"
+seed() {
+    mkdir -p "$base/a" "$state"
+    echo client > "$base/a/tailscale"
+    echo server > "$base/a/tailscaled"
+    (echo 'a abcd'; cd "$base"; openssl dgst -sha256 -r a/tailscale a/tailscaled) > "$state/current"
+    echo private > "$state/tailscaled.state"
+}
+seed
 install_test() { PATH="$root/bin:$PATH" /bin/sh "$root/install" > "$root/output"; }
 # Existing add-on, including an early exit, plus old installer symlinks.
 printf '#!/bin/sh\nexit 0\n' > "$scripts/post-mount"
@@ -119,16 +125,53 @@ echo client > "$base/a/tailscale"
 mkdir "$base/b"
 echo alternate > "$base/b/tailscaled"
 touch "$base/unrelated" "$state/received" "$web/user1.asp"
+# A second add-on modified the shared menu after us.
+echo '// other add-on' >> "$menu"
+{ cat "$root/stock"; echo '// other add-on'; } > "$root/expected"
+profile=$state/profile-data/a19e
+mkdir -p "$profile/favorites" "$profile/service-client-prefs" "$state/dns-cache" "$state/files/empty" "$state/files/inbox"
+touch "$profile/favorites/6661766f7269746573" "$profile/service-client-prefs/736572766963652d636c69656e742d7072656673"
+touch "$state/dns-cache/dns-controlplane.tailscale.com.json" "$state/files/inbox/photo"
+ln -s "$root" "$state/profile-data/dead"
+mkdir "$root/favorites"
+touch "$root/favorites/6661766f7269746573"
+run=$root/var/run/tailscale-merlin
+forward=$root/proc/sys/net/ipv4/ip_forward
+mkdir -p "${forward%/*}"
+echo 1 > "$forward"
+touch "$run/forwarding"
+printf 'uninstall\n\n' > "$root/dev/tty"
 "$addon/uninstall.sh" > "$root/out"
-for f in "$service" "$addon" "$base/a" "$base/b" "$state/current" "$state/tailscaled.state" \
+if grep -q Reboot "$root/out"; then exit 1; fi
+cmp "$root/expected" "$menu"
+cmp "$root/expected" "$root/tmp/menuTree.js"
+[ "$(cat "$forward")" = 0 ]
+[ -L "$state/profile-data/dead" ]
+for f in "$profile" "$state/dns-cache" "$state/files/empty" "$run/forwarding" "$service" "$addon" "$base/a" "$base/b" "$state/current" "$state/tailscaled.state" \
          "$web/Tailscale_Merlin.asp" "$web/tailscale-merlin.asp" "$scripts/services-start" \
          "$scripts/services-stop" "$scripts/service-event-end"; do
     [ ! -e "$f" ] && [ ! -L "$f" ] || exit 1
 done
-for f in "$base/unrelated" "$state/received" "$web/user1.asp"; do [ -f "$f" ]; done
+for f in "$state/files/inbox/photo" "$root/favorites/6661766f7269746573" "$base/unrelated" "$state/received" "$web/user1.asp"; do [ -f "$f" ]; done
 cmp "$root/before" "$scripts/post-mount"
 [ "$(ls -ld "$scripts/post-mount" | cut -c1-10)" = '-rwxr-x---' ]
 sed '/tailscale-merlin/d' "$root/after" | cmp - "$scripts/unmount"
 grep -Fxq 'd TailscaleStatus' "$root/jobs"
 grep -Fxq 'd TailscaleUpdate' "$root/jobs"
+# Declining forwarding cleanup still uninstalls. No question for a router
+# outside Media Bridge mode, or if forwarding was already on before us.
+for scenario in keep router unmarked; do
+    seed
+    install_test
+    echo 1 > "$forward"
+    echo uninstall > "$root/dev/tty"
+    export MODE=3
+    case $scenario in
+        keep) touch "$run/forwarding"; echo n >> "$root/dev/tty";;
+        router) touch "$run/forwarding"; MODE=1;;
+    esac
+    "$service" uninstall > "$root/out"
+    if [ "$scenario" = keep ]; then grep -Fq '[Y/n]' "$root/out"; fi
+    [ ! -e "$service" ] && [ ! -e "$run/forwarding" ] && [ "$(cat "$forward")" = 1 ] || exit 1
+done
 [ ! -e "$root/wrong-shell" ]

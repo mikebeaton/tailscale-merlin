@@ -284,11 +284,12 @@ menu=$T/menu
 nvram() { echo am_addons; }
 flock() { :; }
 cru() { :; }
-mount() { cp "$3" "$menu"; echo "tmpfs $menu tmpfs rw" > "$T/menu-mounts"; }
-umount() { [ "$1" = "$menu" ] || exit 1; touch "$T/unmounted"; }
+mount() { ln -f "$3" "$menu"; echo "tmpfs $menu tmpfs rw" > "$T/menu-mounts"; }
+umount() { [ "$1" = "$menu" ] || exit 1; touch "$T/unmounted"; rm "$menu"; cp "$T/stock" "$menu"; : > "$T/menu-mounts"; }
 : > "$T/menu-mounts"
 echo 'url: "Main_Analysis_Content.asp"
 return menuTree;' > "$menu"
+cp "$menu" "$T/stock"
 register
 register
 [ ! -e "$T/unmounted" ]
@@ -307,6 +308,22 @@ register
 [ -e "$T/unmounted" ]
 [ ! -e "$web/user12.asp" ] && [ ! -e "$web/user12.title" ] || exit 1
 grep -Fq 'url: "/user/Tailscale_Merlin.asp"' "$menu"
+# Do not remove an edited block or touch a different backing file.
+set -eu
+cp "$menu" "$T/original"
+sed 's/var dots/var other/' "$T/original" > "$menu"
+cp "$menu" "$T/edited"
+rm "$T/unmounted"
+if (remove_menu "$T"); then exit 1; fi
+cmp "$menu" "$T/edited"
+rm "$menu"
+cp "$T/original" "$menu"
+if (remove_menu "$T"); then exit 1; fi
+[ ! -e "$T/unmounted" ]
+ln -f "$menu" "$T/menuTree.js"
+remove_menu "$T"
+cmp "$menu" "$T/stock"
+[ ! -s "$T/menu-mounts" ]
 MOCK
 sh "$t/menu-test"
 
