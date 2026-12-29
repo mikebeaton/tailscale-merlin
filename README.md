@@ -92,3 +92,5 @@ Download the `installer` artifact from a successful [Actions run](https://github
 ## Releases
 
 A version tag such as `v1.0.0` pushed to GitHub publishes the tested installer and checksum; tags such as `v1.0.0-rc1` create prereleases.
+
+For minor releases, put a one-sentence summary of the main changes above the generated changelog on GitHub.
