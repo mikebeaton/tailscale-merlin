@@ -212,7 +212,7 @@ async function testRouting() {
         const action = options.body.get('rc_service');
         actions.push(action);
         switch (action) {
-            case 'start_tailscalefwd_192_168_1_0_24': data.forwardingDisabled = []; break;
+            case 'start_tailscalefwd_123456789abc': data.forwardingDisabled = []; break;
             case 'start_tailscalepause': data.state = 'Stopped'; break;
             case 'start_tailscaleresume': data.state = 'Running'; break;
             case 'start_tailscaleroutes_1_123456789abc_1': data.acceptRoutes = true; Object.assign(data,subnetData([lanCIDR])); break;
@@ -246,6 +246,7 @@ async function testRouting() {
     assert(enable.hidden);
     await ctx.refreshTailscaleStatus({...data, forwardingDisabled:['IPv6']});
     assert(enable.hidden);
+    data.routeKey = key;
     data.forwardingDisabled = ['IPv4'];
     await ctx.refreshTailscaleStatus();
     assert(!enable.hidden);
@@ -254,7 +255,7 @@ async function testRouting() {
     assert.equal(actions.length, 4);
     ctx.window.confirm = () => true;
     await enable.onclick();
-    assert.equal(actions[4], 'start_tailscalefwd_192_168_1_0_24');
+    assert.equal(actions[4], 'start_tailscalefwd_123456789abc');
     assert(enable.hidden && box().checked && !accept.checked);
     await ctx.refreshTailscaleStatus({...data, acceptRoutes:null});
     assert(accept.disabled && apply.disabled);
@@ -266,8 +267,11 @@ async function testSubnetChoices() {
     const wan = '10.0.0.0/8', old = 'fd00::/64';
     const apply = fields['ts-apply'];
     Object.assign(data, {state:'Running', acceptRoutes:true, routes:[wan,old,'0.0.0.0/0','::/0']});
+    data.routeKey = key;
+    data.forwardingDisabled = ['IPv4'];
     data.choices.push({kind:'WAN',cidr:wan,selected:true},{kind:'',cidr:old,selected:true});
     await ctx.refreshTailscaleStatus();
+    assert(!fields['ts-enable'].hidden);
     assert(!box().checked && box(1).checked && box(2).checked && apply.disabled);
     assert.match(fields['ts-subnets'].children[2].children[2].textContent, /Not detected/);
     box(2).checked = false;

@@ -98,14 +98,13 @@ start() {
         mkdir -p /dev/net
         [ -c /dev/net/tun ] || mknod /dev/net/tun c 10 200
     fi
-    if [ -f "$state/forward-lan" ] && [ "$(nvram get sw_mode)" = 3 ] && [ "$(nvram get wlc_psta)" = 1 ]; then
-        if [ "$(cat /proc/sys/net/ipv4/ip_forward)" = 0 ]; then
-            echo 1 > /proc/sys/net/ipv4/ip_forward
-            touch "$run/forwarding"
-        fi
-    fi
     nohup "$1/tailscaled" --tun=tailscale0 --statedir="$state" 9>&- </dev/null >"$run/daemon.log" 2>&1 &
     echo "$!" > "$run/pid"
+    # Wait for the saved preferences without holding up Merlin or inheriting
+    # the service lock: UI route changes take route.lock before this lock.
+    if [ -f "$state/forward-lan" ]; then
+        nohup /jffs/addons/tailscale-merlin/ui.sh restore 9>&- </dev/null >/dev/null 2>&1 &
+    fi
 }
 # An online router can have persistent warnings unrelated to an update.
 # Compare both the candidate and any rollback with the pre-update state.

@@ -46,7 +46,9 @@ elif [ "$2" = set ] && [ "$3" = --accept-dns=false ]; then
         jq '.AdvertiseRoutes=null' "$T/prefs" > "$T/new" && mv "$T/new" "$T/prefs"
     fi
 else
-    [ "$2" = set ] || exit 1
+    [ "$2" = set ] && [ ! -f "$T/refuse" ] || exit 1
+    jq --arg routes "${3#*=}" '.AdvertiseRoutes = (($routes|split(",")) +
+        [.AdvertiseRoutes[]? | select(.=="0.0.0.0/0" or .=="::/0")])' "$T/prefs" > "$T/new" && mv "$T/new" "$T/prefs"
 fi
 MOCK
 chmod +x "$t/bin/service"
@@ -103,7 +105,8 @@ echo '{"AdvertiseRoutes":null,"secret":"private"}' > "$T/prefs"
 : > "$T/net"
 echo NeedsLogin > "$T/state"
 touch "$T/current"
-ready
+wait_for_daemon
+status
 [ ! -e "$T/calls" ] && [ ! -e "$web/tailscale-register.asp" ] || exit 1
 jq -e '.state == "NeedsLogin" and .warnings == [] and .lastChecked == null and .lastUpdated > 0' "$web/tailscale-merlin.asp" >/dev/null
 touch "$T/last-check"
@@ -161,26 +164,57 @@ NET
     if (route "1_${id}_1"); then exit 1; fi
     [ ! -s "$T/calls" ]
 )
-# Manual AP repair: verify the live LAN, only claim a change we made this boot.
+# Manual AP repair: bind to all current advertisements, not the LAN.
 (
     PSTA=0
     rm -f "$T/run/forwarding" "$T/forward-lan"
     echo 0 > "$T/ipv4"
-    if (forward 10_0_0_0_8); then exit 1; fi
+    echo '{"AdvertiseRoutes":["10.0.0.0/8"]}' > "$T/prefs"
+    id=$(route_key "$(advertised_routes)")
+    if (forward bad); then exit 1; fi
     echo '{"AdvertiseRoutes":null}' > "$T/prefs"
-    if (forward 192_168_4_0_23); then exit 1; fi
+    if (forward "$id"); then exit 1; fi
     [ "$(cat "$T/ipv4")" = 0 ]
-    echo '{"AdvertiseRoutes":["192.168.4.0/23"]}' > "$T/prefs"
+    echo '{"AdvertiseRoutes":["10.0.0.0/8"]}' > "$T/prefs"
     echo 1 > "$T/ipv4"
-    (forward 192_168_4_0_23)
+    (forward "$id")
     [ ! -e "$T/run/forwarding" ]
     echo 0 > "$T/ipv4"
-    (forward 192_168_4_0_23)
+    (forward "$id")
     [ "$(cat "$T/ipv4")" = 1 ] && [ -f "$T/run/forwarding" ] && [ ! -e "$T/forward-lan" ] || exit 1
     jq -e '.forwardingDisabled == []' "$web/tailscale-merlin.asp" >/dev/null
     rm "$T/run/forwarding"
     echo 0 > "$T/ipv4"
 )
+# Enable on explicit IPv4 selection, restore across a LAN change, never turn
+# off forwarding in Router mode, even if we were first to enable it.
+for MODE in 1 3; do
+    PSTA=0
+    rm -f "$T/run/forwarding" "$T/forward-lan"
+    echo 0 > "$T/ipv4"
+    echo '{"AdvertiseRoutes":null}' > "$T/prefs"
+    touch "$T/refuse"
+    if (route "k_$(choice_key)_1"); then exit 1; fi
+    rm "$T/refuse"
+    [ ! -e "$T/forward-lan" ] && [ "$(cat "$T/ipv4")" = 0 ] || exit 1
+    (route "k_$(choice_key)_1")
+    [ -f "$T/forward-lan" ] && [ -f "$T/run/forwarding" ] && [ "$(cat "$T/ipv4")" = 1 ] || exit 1
+    rm "$T/run/forwarding"
+    echo 0 > "$T/ipv4"
+    echo '{"AdvertiseRoutes":["::/0","0.0.0.0/0","fdab::/64"]}' > "$T/prefs"
+    (restore_forwarding)
+    [ "$(cat "$T/ipv4")" = 0 ]
+    echo '{"AdvertiseRoutes":["10.0.0.0/8"]}' > "$T/prefs"
+    (restore_forwarding)
+    [ -f "$T/run/forwarding" ] && [ "$(cat "$T/ipv4")" = 1 ] || exit 1
+    (route "k_$(choice_key)_00")
+    [ ! -e "$T/forward-lan" ]
+    if [ "$MODE" = 1 ]; then [ "$(cat "$T/ipv4")" = 1 ]; else [ "$(cat "$T/ipv4")" = 0 ]; fi
+done
+unset MODE PSTA
+echo '{"AdvertiseRoutes":["192.168.4.0/23"]}' > "$T/prefs"
+(restore_forwarding)
+[ "$(cat "$T/ipv4")" = 0 ]
 # Accepting peer routes and pausing must preserve our own advertisements.
 (route 1)
 grep -Fxq 'cli set --accept-routes=true' "$T/calls"

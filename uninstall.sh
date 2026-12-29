@@ -3,8 +3,10 @@
 if [ "${0##*/}" = uninstall.sh ]; then exec /jffs/scripts/tailscale-merlin uninstall; fi
 
 owns_forwarding() {
-    [ -f "$run/forwarding" ] && [ "$(nvram get sw_mode)" = 3 ] &&
-        [ "$(nvram get wlc_psta)" = 1 ] && [ "$(cat /proc/sys/net/ipv4/ip_forward)" = 1 ]
+    case $(nvram get sw_mode):$(nvram get wlc_psta) in
+        3:0|3:1) [ -f "$run/forwarding" ] && [ "$(cat /proc/sys/net/ipv4/ip_forward)" = 1 ];;
+        *) return 1;;
+    esac
 }
 
 ask_yes_no() {
@@ -29,7 +31,7 @@ confirm_uninstall() {
     fi
     restore_forwarding=false
     if owns_forwarding; then
-        echo 'tailscale-merlin enabled IPv4 forwarding in Media Bridge mode.'
+        echo 'tailscale-merlin enabled IPv4 forwarding during this boot.'
         echo 'Choose n to leave it on if another service needs it. Either choice uninstalls Tailscale.'
         if ask_yes_no 'Turn off IPv4 forwarding (recommended)? [Y/n]' y; then
             restore_forwarding=true

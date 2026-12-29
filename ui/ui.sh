@@ -240,26 +240,48 @@ enable_forwarding() {
     fi
 }
 
-# Manual repair only. Recheck the advertised LAN and leave startup policy alone.
+# A saved subnet can still be reachable after a mode change. Never infer that
+# forwarding is wanted just from a marker, a detected network or an exit node.
+has_ipv4_subnet() {
+    printf '%s' "$1" | jq -e 'any(.[]; . != "0.0.0.0/0" and (contains(":") | not))' >/dev/null
+}
+restore_forwarding() {
+    run=/var/run/tailscale-merlin
+    wait_for_daemon || exit 1
+    exec 7>"$run/route.lock"
+    flock -x 7
+    if [ -f /jffs/tailscale/forward-lan ]; then
+        routes=$(advertised_routes) || exit 1
+        if has_ipv4_subnet "$routes"; then enable_forwarding; fi
+    fi
+    status
+}
+# Manual repair for this boot only, bound to the advertisements on screen.
 forward() {
     run=/var/run/tailscale-merlin
     exec 7>"$run/route.lock"
     flock -x 7
-    subnet=$(subnet_choices '[]' | jq -r '.[] | select(.kind=="LAN" and (.cidr|contains(":")|not)) | .cidr')
-    [ -n "$subnet" ] && [ "$1" = "$(echo "$subnet" | tr './' '__')" ] || exit 1
     api 'status?peers=false' | jq -e '.BackendState=="Running"' >/dev/null || exit 1
-    api prefs | jq -e --arg lan "$subnet" 'any(.AdvertiseRoutes[]?; . == $lan)' >/dev/null || exit 1
+    routes=$(advertised_routes) || exit 1
+    has_ipv4_subnet "$routes" && [ "$1" = "$(route_key "$routes")" ] || exit 1
     enable_forwarding
     status
 }
 
-# Only undo forwarding if this integration was responsible for enabling it.
+# Merlin can depend on forwarding even if we switched it on first. Only undo
+# our own change in Access Point or Media Bridge mode, never in Router mode.
 release_forwarding() {
     rm -f /jffs/tailscale/forward-lan
-    if [ -f "$run/forwarding" ] && api prefs | jq -e 'has("AdvertiseRoutes") and ([.AdvertiseRoutes[]? | select(contains(":") | not)] | length == 0)' >/dev/null; then
-        echo 0 > /proc/sys/net/ipv4/ip_forward
-        rm -f "$run/forwarding"
-    fi
+    [ -f "$run/forwarding" ] || return 0
+    case $(nvram get sw_mode):$(nvram get wlc_psta) in
+        3:0|3:1)
+            # A remaining IPv4 exit-node route also needs forwarding.
+            routes=$(advertised_routes) || return 0
+            if printf '%s' "$routes" | jq -e 'all(.[]; contains(":"))' >/dev/null; then
+                echo 0 > /proc/sys/net/ipv4/ip_forward
+                rm -f "$run/forwarding"
+            fi;;
+    esac
 }
 
 # Rebuild the list under lock. The browser supplies only the Accept flag and,
@@ -292,11 +314,13 @@ route() {
         0) set -- "$@" --accept-routes=false;;
     esac
     /jffs/scripts/tailscale-merlin cli set "$@" || exit 1
-    if [ "$request" != "$accept" ] && media_bridge; then
-        if printf '%s' "$selected" | jq -e 'any(.[]; .kind=="LAN" and (.cidr|contains(":")|not))' >/dev/null; then
-            touch /jffs/tailscale/forward-lan
+    if [ "$request" != "$accept" ]; then
+        # Only a newly ticked IPv4 subnet requests forwarding. Editing IPv6 or
+        # withdrawing one route must not take over CLI-managed advertisements.
+        if printf '%s' "$selected" | jq -e 'any(.[]; (.selected | not) and (.cidr | contains(":") | not))' >/dev/null; then
+            [ -f /jffs/tailscale/forward-lan ] || touch /jffs/tailscale/forward-lan
             enable_forwarding
-        else
+        elif ! printf '%s' "$selected" | jq -e 'any(.[]; .cidr | contains(":") | not)' >/dev/null; then
             release_forwarding
         fi
     fi
@@ -350,19 +374,17 @@ logout() {
         exit 1
     fi
     rm -f "$web/tailscale-register.asp"
-    if media_bridge; then
-        release_forwarding
-    fi
+    release_forwarding
     status
 }
 
 # The installer waits only for LocalAPI. Signing in is a separate Merlin action.
-ready() {
+wait_for_daemon() {
     i=0
     while [ "$i" -lt 20 ]; do
         state=$(api 'status?peers=false' | jq -r '.BackendState // ""')
         case $state in
-            NeedsLogin|Running|Starting|Stopped|NeedsMachineAuth) status; return;;
+            NeedsLogin|Running|Starting|Stopped|NeedsMachineAuth) return 0;;
         esac
         sleep 1
         i=$((i+1))
@@ -414,7 +436,7 @@ setup() {
     esac
     /jffs/scripts/tailscale-merlin cli set "$@" >/dev/null 2>&1 || registration_error prefs
     [ "$(advertised_routes)" = "$routes" ] || registration_error prefs
-    if [ "$routes" = '[]' ] && media_bridge; then
+    if [ "$routes" = '[]' ]; then
         release_forwarding
     fi
     flock -u 8
@@ -456,9 +478,10 @@ case ${1:-} in
     setup) setup "$2";;
     pause|resume) connection "$1";;
     logout) logout;;
-    ready) ready;;
+    ready) wait_for_daemon; status;;
+    restore) restore_forwarding;;
     boot) register; status;;
     remove-menu) remove_menu "$2";;
     status) status;;
-    *) echo "Usage: $0 boot|ready|setup|pause|resume|logout|status|forward subnet|route accept[_digest_bits]" >&2; exit 1;;
+    *) echo "Usage: $0 boot|ready|restore|setup|pause|resume|logout|status|forward digest|route accept[_digest_bits]" >&2; exit 1;;
 esac

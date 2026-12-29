@@ -5,7 +5,7 @@
 - **Automatic signed updates and rollback.** The router checks daily for signed updates from Tailscale’s stable channel and restores the previous version if the new one fails its health check.
 - **Internal key storage.** The programs run from USB, but the device keys and configuration stay on the router.
 - **Startup integrity checks.** At installation and after each successful update, SHA-256 checksums of the verified Tailscale executables are saved to the router’s internal flash. These are checked before startup to detect corruption or tampering with the USB drive.
-- **Media Bridge support.** You can reach your LAN even when this router isn’t your internet gateway. Tested on the RT-AX86U in Media Bridge mode.
+- **Access Point and Media Bridge support.** You can reach your LAN even when this router isn’t your internet gateway. Tested on the RT-AX86U in Wireless Router, Access Point and Media Bridge modes.
 
 ## Install
 
@@ -45,13 +45,15 @@ In **Advanced Settings → Tailscale**, tick **Advertise LAN** to share your loc
 
 Untick a subnet and click **Apply** to withdraw it. If a previously advertised network is no longer detected, it stays ticked and marked **Not detected** until you withdraw it. This also lets you remove advertisements added through the CLI. These checkboxes don’t change exit-node settings.
 
-In Media Bridge mode, advertising the LAN also enables system-wide IPv4 forwarding.
+Ticking an IPv4 subnet and clicking **Apply** enables system-wide IPv4 forwarding if needed. At startup, tailscale-merlin restores it if you requested it here and an IPv4 subnet is still advertised. Accepting routes alone doesn’t enable forwarding.
+
+In Access Point and Media Bridge modes, withdrawing the last IPv4 route or unregistering turns forwarding off only if tailscale-merlin enabled it during this boot. In Wireless Router mode, it never turns forwarding off. IPv6 forwarding is left to the router.
 
 To use subnets shared by other Tailscale devices, tick **Accept routes advertised by other nodes** and click **Apply**. You can change this setting and **Advertise LAN** together. If two routers advertise the same LAN for [failover](https://tailscale.com/docs/how-to/set-up-high-availability), leave route acceptance off on both so neither sends local traffic through the other.
 
 ## Status
 
-The Merlin page shows the latest status snapshot, updated once a minute. The **Health warnings** row shows **None** if the check finds no warnings or `-` if the status is unavailable. Hover over an active warning count or click it to read the messages. An amber warning beside the routes means forwarding is disabled for that protocol. If IPv4 forwarding is off while you’re advertising the LAN, click **Enable** to turn it on system-wide for this boot. Use **Tailscale Admin** to manage devices and approve routes. The installer doesn’t enable a separate Tailscale web server.
+The Merlin page shows the latest status snapshot, updated once a minute. The **Health warnings** row shows **None** if the check finds no warnings or `-` if the status is unavailable. Hover over an active warning count or click it to read the messages. An amber warning beside the routes means forwarding is disabled for that protocol. If IPv4 forwarding is off while you’re advertising an IPv4 subnet, click **Enable** to turn it on system-wide for this boot. Use **Tailscale Admin** to manage devices and approve routes. The installer doesn’t enable a separate Tailscale web server.
 
 ## Updates
 
@@ -77,7 +79,7 @@ Leave the selected USB drive connected. SSH into the router from the LAN, **not 
 
 Type `y` to confirm or `n` to cancel. Enter alone repeats the question. This stops Tailscale, deletes its local keys, settings and USB binaries, and removes the integration’s scripts, scheduled jobs and hook entries. It keeps received Taildrop files and leaves other add-ons in place.
 
-In Media Bridge mode, if tailscale-merlin enabled IPv4 forwarding during this boot, the uninstaller asks whether to turn it off. Press **Enter** to turn it off (recommended), or type `n` to leave it on if another service needs it. Either choice continues the uninstall.
+In Access Point and Media Bridge modes, if tailscale-merlin enabled IPv4 forwarding during this boot, the uninstaller asks whether to turn it off. Press **Enter** to turn it off (recommended), or type `n` to leave it on if another service needs it. Either choice continues the uninstall.
 
 Remove the router from [Machines](https://login.tailscale.com/admin/machines) if it’s still listed. Refresh Merlin to update the menu. No reboot is normally needed.
 

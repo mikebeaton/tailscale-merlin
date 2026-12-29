@@ -16,7 +16,7 @@ case ${0##*/} in
     # Merlin also ships /usr/sbin/sh (memaccess), which can return success.
     sh) echo "$*" >> "$ROOT/wrong-shell";;
     uname) echo aarch64;;
-    nvram) case $2 in jffs2_scripts) echo 1;; rc_support) echo am_addons;; sw_mode) echo "${MODE:-3}";; wlc_psta) echo 1;; *) echo 0;; esac;;
+    nvram) case $2 in jffs2_scripts) echo 1;; rc_support) echo am_addons;; sw_mode) echo "${MODE:-3}";; wlc_psta) echo "${PSTA:-1}";; *) echo 0;; esac;;
     blkid) echo "dev: UUID=\"${USB_ID:-abcd}\"";;
     pidof) exit 1;;
     mount) ln -f "$3" "$4" && echo "tmpfs $4 tmpfs rw" >> "$ROOT/proc/mounts";;
@@ -171,7 +171,7 @@ sed '/tailscale-merlin/d' "$root/after" | cmp - "$scripts/unmount"
 grep -Fxq 'd TailscaleStatus' "$root/jobs"
 grep -Fxq 'd TailscaleUpdate' "$root/jobs"
 # Declining forwarding cleanup still uninstalls. No question for a router
-# outside Media Bridge mode, or if forwarding was already on before us.
+# outside AP and Media Bridge modes, or if forwarding was already on before us.
 for scenario in keep router unmarked; do
     seed
     install_test
@@ -179,7 +179,7 @@ for scenario in keep router unmarked; do
     echo y > "$root/dev/tty"
     export MODE=3
     case $scenario in
-        keep) touch "$run/forwarding"; echo n >> "$root/dev/tty";;
+        keep) export PSTA=0; touch "$run/forwarding"; echo n >> "$root/dev/tty";;
         router) touch "$run/forwarding"; MODE=1;;
     esac
     "$service" uninstall > "$root/out"

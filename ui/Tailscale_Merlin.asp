@@ -399,13 +399,13 @@ function refreshTailscaleStatus(snapshot) {
             if (data.forwardingDisabled && data.forwardingDisabled.length) {
                 get('forwarding').textContent = ' · ' + data.forwardingDisabled.join(' and ') + ' forwarding disabled';
             }
-            get('enable').hidden = !(running && detectedLAN && data.routes.includes(detectedLAN) &&
+            get('enable').hidden = !(running && routeKey && data.choices?.some(c => c.selected && !c.cidr.includes(':')) &&
                 data.forwardingDisabled?.includes('IPv4'));
             get('enable').onclick = () => {
                 if (!window.confirm('Enable IPv4 forwarding system-wide on this router?')) return;
-                const event = 'start_tailscalefwd_' + detectedLAN.replace(/[./]/g, '_');
+                const event = 'start_tailscalefwd_' + routeKey;
                 return applyChange(event, get('apply-note'), 'Enabling IPv4 forwarding…', snapshot =>
-                    snapshot.state === 'Running' && snapshot.routes.includes(detectedLAN) &&
+                    snapshot.state === 'Running' && snapshot.routeKey === routeKey &&
                     Array.isArray(snapshot.forwardingDisabled) && !snapshot.forwardingDisabled.includes('IPv4'));
             };
             const register = get('register');
