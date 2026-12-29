@@ -32,6 +32,7 @@
 #ts #ts-register, #ts #ts-pause, #ts #ts-unregister {margin-left:12px; min-width:100px}
 #ts #ts-details {margin:6px 0 0; line-height:1.4; white-space:pre-line; overflow-wrap:anywhere}
 #ts #ts-join-note:not(:empty) {display:block; margin-top:5px}
+#ts #ts-enable {margin-left:10px; min-width:80px}
 #ts #ts-apply:disabled {background:#384246; color:#a6afb2; text-shadow:none; cursor:default}
 #ts #ts-route-note:not(:empty), #ts #ts-accept-note:not(:empty) {margin-top:5px; line-height:1.4}
 #ts .credit {margin:16px 5px 0; text-align:right; font-size:12px; color:#bfcacc}
@@ -203,7 +204,7 @@ async function startRegistration(choice, reviewed) {
 }
 // Merlin queues the request. Wait for the daemon's snapshot to confirm it.
 async function applyChange(action, note, message, done) {
-    const controls = ['pause','unregister','apply','advertise','accept']
+    const controls = ['pause','unregister','apply','advertise','accept','enable']
         .map(id => document.getElementById('ts-' + id));
     if (document.getElementById('ts-pause').disabled || document.getElementById('ts-refresh').disabled) return;
     clearTimeout(statusTimer);
@@ -374,6 +375,15 @@ function refreshTailscaleStatus(snapshot) {
             if (data.forwardingDisabled && data.forwardingDisabled.length) {
                 get('forwarding').textContent = ' · ' + data.forwardingDisabled.join(' and ') + ' forwarding disabled';
             }
+            get('enable').hidden = !(running && detectedLAN && data.routes.includes(detectedLAN) &&
+                data.forwardingDisabled?.includes('IPv4'));
+            get('enable').onclick = () => {
+                if (!window.confirm('Enable IPv4 forwarding system-wide on this router?')) return;
+                const event = 'start_tailscalefwd_' + data.subnet.replace(/[./]/g, '_');
+                return applyChange(event, get('apply-note'), 'Enabling IPv4 forwarding…', snapshot =>
+                    snapshot.state === 'Running' && snapshot.routes.includes(data.subnet) &&
+                    Array.isArray(snapshot.forwardingDisabled) && !snapshot.forwardingDisabled.includes('IPv4'));
+            };
             const register = get('register');
             if (data.state !== 'NeedsLogin') {
                 register.hidden = true;
@@ -391,7 +401,7 @@ function refreshTailscaleStatus(snapshot) {
             if (['NeedsLogin', 'NeedsMachineAuth', 'Starting', 'NoState'].includes(data.state)) statusTimer = setTimeout(refreshTailscaleStatus, 3000);
             return data.state !== 'Unavailable';
         }).catch(() => {
-            get('register').hidden = get('pause').hidden = get('unregister').hidden = true;
+            get('enable').hidden = get('register').hidden = get('pause').hidden = get('unregister').hidden = true;
             showWarnings(null);
             get('advertise').disabled = get('accept').disabled = true;
             get('apply').disabled = true;
@@ -494,7 +504,10 @@ function refreshTailscaleStatus(snapshot) {
         </td></tr>
         <tr><th>Tailscale IPv4 address</th><td id="ts-ip">—</td></tr>
         <tr><th>Tailscale IPv6 address</th><td id="ts-ip6">—</td></tr>
-        <tr><th id="ts-routes-label">Advertised routes</th><td><span id="ts-routes">—</span><span id="ts-forwarding" class="warning"></span></td></tr>
+        <tr><th id="ts-routes-label">Advertised routes</th><td>
+            <span id="ts-routes">—</span><span id="ts-forwarding" class="warning"></span>
+            <input type="button" id="ts-enable" class="button_gen" value="Enable" title="Enable IPv4 forwarding" hidden>
+        </td></tr>
         <tr><th>LAN Subnet routing</th><td>
             <label><input type="checkbox" id="ts-advertise" disabled> Advertise LAN <span id="ts-subnet" style="color:inherit"></span></label>
             <div id="ts-route-note" role="status"></div>

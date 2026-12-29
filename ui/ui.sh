@@ -182,6 +182,26 @@ status() {
     mv "$web/tailscale-merlin.$$.asp" "$web/tailscale-merlin.asp"
 }
 
+enable_forwarding() {
+    if [ "$(cat /proc/sys/net/ipv4/ip_forward)" = 0 ]; then
+        echo 1 > /proc/sys/net/ipv4/ip_forward || exit 1
+        touch "$run/forwarding"
+    fi
+}
+
+# Manual repair only. Recheck the advertised LAN and leave startup policy alone.
+forward() {
+    run=/var/run/tailscale-merlin
+    exec 7>"$run/route.lock"
+    flock -x 7
+    subnet=$(lan_subnet)
+    [ -n "$subnet" ] && [ "$1" = "$(echo "$subnet" | tr './' '__')" ] || exit 1
+    api 'status?peers=false' | jq -e '.BackendState=="Running"' >/dev/null || exit 1
+    api prefs | jq -e --arg lan "$subnet" 'any(.AdvertiseRoutes[]?; . == $lan)' >/dev/null || exit 1
+    enable_forwarding
+    status
+}
+
 # Only undo forwarding if this integration was responsible for enabling it.
 release_forwarding() {
     rm -f /jffs/tailscale/forward-lan
@@ -223,10 +243,7 @@ route() {
     if [ "${flags%?}" != k ] && media_bridge; then
         if [ "${flags%?}" = 1 ]; then
             touch /jffs/tailscale/forward-lan
-            if [ "$(cat /proc/sys/net/ipv4/ip_forward)" = 0 ]; then
-                echo 1 > /proc/sys/net/ipv4/ip_forward
-                touch "$run/forwarding"
-            fi
+            enable_forwarding
         else
             release_forwarding
         fi
@@ -382,6 +399,7 @@ setup() {
 }
 
 case ${1:-} in
+    forward) forward "$2";;
     route) route "$2";;
     setup) setup "$2";;
     pause|resume) connection "$1";;
@@ -390,5 +408,5 @@ case ${1:-} in
     boot) register; status;;
     remove-menu) remove_menu "$2";;
     status) status;;
-    *) echo "Usage: $0 boot|ready|setup|pause|resume|logout|status|route flags[_subnet]" >&2; exit 1;;
+    *) echo "Usage: $0 boot|ready|setup|pause|resume|logout|status|forward subnet|route flags[_subnet]" >&2; exit 1;;
 esac

@@ -205,6 +205,7 @@ async function testRouting() {
         const action = options.body.get('rc_service');
         actions.push(action);
         switch (action) {
+            case 'start_tailscalefwd_192_168_1_0_24': data.forwardingDisabled = []; break;
             case 'start_tailscalepause': data.state = 'Stopped'; break;
             case 'start_tailscaleresume': data.state = 'Running'; break;
             case 'start_tailscaleroutes_11_192_168_1_0_24': data.acceptRoutes = true; data.routes = [data.subnet]; break;
@@ -234,6 +235,20 @@ async function testRouting() {
     assert(lan.checked && !accept.checked && apply.disabled);
     assert.deepEqual(actions, ['start_tailscaleroutes_11_192_168_1_0_24',
         'start_tailscalepause', 'start_tailscaleresume', 'start_tailscaleroutes_k0']);
+    const enable = fields['ts-enable'];
+    assert(enable.hidden);
+    await ctx.refreshTailscaleStatus({...data, forwardingDisabled:['IPv6']});
+    assert(enable.hidden);
+    data.forwardingDisabled = ['IPv4'];
+    await ctx.refreshTailscaleStatus();
+    assert(!enable.hidden);
+    ctx.window.confirm = () => false;
+    await enable.onclick();
+    assert.equal(actions.length, 4);
+    ctx.window.confirm = () => true;
+    await enable.onclick();
+    assert.equal(actions[4], 'start_tailscalefwd_192_168_1_0_24');
+    assert(enable.hidden && lan.checked && !accept.checked);
     await ctx.refreshTailscaleStatus({...data, acceptRoutes:null});
     assert(accept.disabled && apply.disabled);
     await ctx.refreshTailscaleStatus({...data, state:'NoState', online:false});

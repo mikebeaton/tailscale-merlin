@@ -208,6 +208,8 @@ case $hook in
             start:tailscalepause|start:tailscaleresume|start:tailscalelogout)
                 nohup /jffs/addons/tailscale-merlin/ui.sh "${2#tailscale}" </dev/null >/dev/null 2>&1 &
                 ;;
+            start:tailscalefwd_*)
+                exec /jffs/addons/tailscale-merlin/ui.sh forward "${2#tailscalefwd_}";;
             start:tailscaleroutes_*)
                 exec /jffs/addons/tailscale-merlin/ui.sh route "${2#tailscaleroutes_}";;
         esac

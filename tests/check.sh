@@ -128,6 +128,26 @@ echo '{"AdvertiseRoutes":["192.168.4.0/23"]}' > "$T/prefs"
 route 0k_192_168_4_0_23
 grep -Fxq 'cli set --advertise-routes=' "$T/calls"
 if (route 1k_10_0_0_0_8); then exit 1; fi
+# Manual AP repair: verify the live LAN, only claim a change we made this boot.
+(
+    PSTA=0
+    rm -f "$T/run/forwarding" "$T/forward-lan"
+    echo 0 > "$T/ipv4"
+    if (forward 10_0_0_0_8); then exit 1; fi
+    echo '{"AdvertiseRoutes":null}' > "$T/prefs"
+    if (forward 192_168_4_0_23); then exit 1; fi
+    [ "$(cat "$T/ipv4")" = 0 ]
+    echo '{"AdvertiseRoutes":["192.168.4.0/23"]}' > "$T/prefs"
+    echo 1 > "$T/ipv4"
+    (forward 192_168_4_0_23)
+    [ ! -e "$T/run/forwarding" ]
+    echo 0 > "$T/ipv4"
+    (forward 192_168_4_0_23)
+    [ "$(cat "$T/ipv4")" = 1 ] && [ -f "$T/run/forwarding" ] && [ ! -e "$T/forward-lan" ] || exit 1
+    jq -e '.forwardingDisabled == []' "$web/tailscale-merlin.asp" >/dev/null
+    rm "$T/run/forwarding"
+    echo 0 > "$T/ipv4"
+)
 # Accepting peer routes and pausing must preserve our own advertisements.
 (route k1)
 grep -Fxq 'cli set --accept-routes=true' "$T/calls"
