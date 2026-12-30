@@ -95,6 +95,11 @@ jq -e '.time > 0 and .state == "Running" and .migrationTarget == "flash"' "$web/
 [ ! -s "$root/started" ]
 "$scripts/post-mount" "$root/tmp/mnt/USB"
 grep -Fxq started "$root/started"
+# A restart stops the old daemon only once the USB binaries are verified.
+: > "$root/started"
+"$service" restart
+grep -Fxq started "$root/started"
+[ ! -e "$web/tailscale-merlin.asp" ]
 # A different volume at the same mount point or either modified executable
 # must block startup before the daemon is invoked.
 : > "$root/started"
@@ -103,7 +108,9 @@ grep -q 'Selected ext4 USB volume' "$root/err"
 for binary in "$base/a/tailscale" "$base/a/tailscaled"; do
     cp "$binary" "$root/original"
     echo corrupt > "$binary"
-    if "$service" start 2> "$root/err"; then exit 1; fi
+    touch "$web/tailscale-merlin.asp"
+    if "$service" restart 2> "$root/err"; then exit 1; fi
+    [ -e "$web/tailscale-merlin.asp" ]
     grep -q 'USB binary checksum mismatch' "$root/err"
     mv "$root/original" "$binary"
 done

@@ -36,6 +36,7 @@
 #ts #ts-join-note:not(:empty) {display:block; margin-top:5px}
 #ts-subnets label {display:block; line-height:1.8}
 #ts #ts-enable {margin-left:10px; min-width:80px}
+#ts #ts-restart {margin-left:10px; min-width:145px}
 #ts #ts-apply:disabled {background:#384246; color:#a6afb2; text-shadow:none; cursor:default}
 #ts #ts-route-note:not(:empty), #ts #ts-accept-note:not(:empty) {margin-top:5px; line-height:1.4}
 #ts .credit {margin:16px 5px 0; text-align:right; font-size:12px; color:#bfcacc}
@@ -210,12 +211,14 @@ async function startRegistration(choice, reviewed) {
 }
 // Merlin queues the request. Wait for the daemon's snapshot to confirm it.
 async function applyChange(action, note, message, done, onConflict, recovery) {
-    const controls = ['pause','unregister','apply','accept','enable']
+    const controls = ['pause','unregister','apply','accept','enable','restart']
         .map(id => document.getElementById('ts-' + id)).concat(subnetBoxes);
     if (document.getElementById('ts-pause').disabled || document.getElementById('ts-refresh').disabled) return;
     clearTimeout(statusTimer);
     const enabled = controls.filter(control => !control.disabled);
     enabled.forEach(control => control.disabled = true);
+    const restarting = action === 'start_tailscalerestart';
+    if (restarting) document.getElementById('ts-restart').hidden = true;
     note.className = '';
     note.textContent = message;
     let result, warning;
@@ -226,7 +229,13 @@ async function applyChange(action, note, message, done, onConflict, recovery) {
         await requestService(action, signal);
         for (let i = 0; i < 15; ++i) {
             await new Promise(resolve => setTimeout(resolve, 1000));
-            const data = await readStatus(signal);
+            // Stopping the daemon removes the snapshot until it starts again.
+            let data;
+            try { data = await readStatus(signal); }
+            catch (error) {
+                if (restarting && !signal.aborted) continue;
+                throw error;
+            }
             if (onConflict && data.routeWarning?.action === action) { warning = data.routeWarning; break; }
             if (done(data)) { result = data; break; }
         }
@@ -237,7 +246,10 @@ async function applyChange(action, note, message, done, onConflict, recovery) {
         return onConflict(warning);
     }
     if (result) return refreshTailscaleStatus(result);
-    if (recovery) {
+    if (restarting) {
+        note.className = 'warning';
+        note.textContent = 'IPv6 activation not confirmed. Refresh status to check.';
+    } else if (recovery) {
         note.className = 'recovery';
         note.textContent = 'Change not confirmed.';
         note.append(recovery);
@@ -246,6 +258,11 @@ async function applyChange(action, note, message, done, onConflict, recovery) {
     }
 }
 function changeConnection(action) {
+    if (action === 'restart') {
+        if (!window.confirm('Restart Tailscale to apply the router’s current network settings?\n\nThis will briefly interrupt Tailscale connections.')) return;
+        return applyChange('start_tailscalerestart', document.getElementById('ts-ip6'),
+            'Restarting Tailscale…', data => data.state === 'Running' && data.ip6State === 'active');
+    }
     if (action === 'pause' && !window.confirm('Pause Tailscale on this router?\n\nThis disconnects remote access through Tailscale until you click Resume. Registration and settings are kept.')) return;
     if (action === 'logout' && !window.confirm('Unregister this router from Tailscale?\n\nThis will end remote access through Tailscale and remove all advertised routes from the local Tailscale profile. Tailscale will stay installed.')) return;
     const message = {pause:'Pausing…', resume:'Resuming…', logout:'Unregistering…'};
@@ -424,6 +441,8 @@ function refreshTailscaleStatus(snapshot) {
     };
     get('forwarding').textContent = '';
     return (snapshot ? Promise.resolve(snapshot) : readStatus()).then(async data => {
+            // Ignore an earlier background poll while an action owns the controls.
+            if (get('pause').disabled) return;
             const time = snapshotDate(data?.time);
             if (!time || Date.now() - time > 180000 || !Array.isArray(data.routes) || !data.state) throw Error('Invalid or stale status');
             get('time').textContent = 'Status as of: ' + time.toLocaleTimeString();
@@ -462,6 +481,9 @@ function refreshTailscaleStatus(snapshot) {
                 disabled:'IPv6 disabled on Tailscale interface',
                 inactive:'Assigned but not active', unknown:'Status unavailable'};
             get('ip6').textContent = ipv6[data.ip6State] || data.ip6 || '—';
+            const canRestart = running && data.ip6State === 'inactive';
+            get('ip6').className = canRestart ? 'warning' : '';
+            get('restart').hidden = !canRestart;
             get('routes-label').textContent = paused ? 'Saved routes' : 'Advertised routes';
             get('routes').textContent = data.routes.join(', ') || (running || paused ? 'None' : '—');
             if (data.forwardingDisabled && data.forwardingDisabled.length) {
@@ -493,7 +515,9 @@ function refreshTailscaleStatus(snapshot) {
             if (['NeedsLogin', 'NeedsMachineAuth', 'Starting', 'NoState'].includes(data.state)) statusTimer = setTimeout(refreshTailscaleStatus, 3000);
             return data.state !== 'Unavailable';
         }).catch(() => {
-            get('change-storage').hidden = true;
+            if (get('pause').disabled) return;
+            get('restart').hidden = get('change-storage').hidden = true;
+            get('ip6').textContent = 'Status unavailable';
             get('enable').hidden = get('register').hidden = get('pause').hidden = get('unregister').hidden = true;
             showWarnings(null);
             subnetBoxes.forEach(box => box.disabled = true);
@@ -620,7 +644,10 @@ function refreshTailscaleStatus(snapshot) {
             </details>
         </td></tr>
         <tr><th>Tailscale IPv4 address</th><td id="ts-ip">—</td></tr>
-        <tr><th>Tailscale IPv6 address</th><td id="ts-ip6">—</td></tr>
+        <tr><th>Tailscale IPv6 address</th><td>
+            <span id="ts-ip6" role="status">—</span>
+            <input type="button" class="button_gen" id="ts-restart" value="Restart Tailscale" onclick="changeConnection('restart')" hidden>
+        </td></tr>
         <tr><th id="ts-routes-label">Advertised routes</th><td>
             <span id="ts-routes">—</span><span id="ts-forwarding" class="warning"></span>
             <input type="button" id="ts-enable" class="button_gen" value="Enable" title="Enable IPv4 forwarding" hidden>

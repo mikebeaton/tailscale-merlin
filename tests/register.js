@@ -211,6 +211,54 @@ async function testRefresh() {
     assert.match(fields['ts-refresh-note'].textContent, /failed/);
     assert.equal(fields['ts-time'].textContent, time);
 }
+async function testRestart() {
+    const {ctx, fields, data} = await reload(null);
+    Object.assign(data, {ip6State:'inactive', online:true});
+    const button = fields['ts-restart'];
+    for (const state of ['Stopped', 'NeedsLogin', 'Starting', 'Running']) {
+        await ctx.refreshTailscaleStatus({...data, state});
+        assert.equal(button.hidden, state !== 'Running');
+    }
+    assert.equal(fields['ts-ip6'].className, 'warning');
+    const actions = [];
+    let polls = 0;
+    const ip6 = fields['ts-ip6'];
+    ctx.URLSearchParams = URLSearchParams;
+    ctx.setTimeout = fn => fn();
+    ctx.fetch = async (path, options) => {
+        if (path === '/applyapp.cgi') {
+            const action = options.body.get('rc_service');
+            actions.push(action);
+            return {json:async () => ({run_service:action})};
+        }
+        if (++polls === 1) throw Error('Snapshot removed during restart');
+        if (polls === 2) return {json:async () => ({...data,state:'Running'})};
+        return {json:async () => ({...data,state:'Running',ip6State:'active',ip6:'fd7a:115c:a1e0::1'})};
+    };
+    ctx.window.confirm = () => false;
+    await ctx.changeConnection('restart');
+    assert.deepEqual(actions, []);
+    ctx.window.confirm = () => true;
+    const pending = ctx.changeConnection('restart');
+    assert(button.hidden && button.disabled && fields['ts-pause'].disabled);
+    assert.equal(ip6.textContent, 'Restarting Tailscale…');
+    assert.equal(fields['ts-join-note'].textContent, '');
+    await ctx.refreshTailscaleStatus({...data, state:'Running'});
+    assert(button.hidden);
+    assert.equal(ip6.textContent, 'Restarting Tailscale…');
+    await pending;
+    assert.deepEqual(actions, ['start_tailscalerestart']);
+    assert.equal(polls, 3);
+    assert(button.hidden && !button.disabled && !fields['ts-pause'].disabled);
+    assert.equal(ip6.textContent, 'fd7a:115c:a1e0::1');
+    await ctx.refreshTailscaleStatus({...data,state:'Running'});
+    ctx.fetch = async () => { throw Error('Disconnected'); };
+    await ctx.changeConnection('restart');
+    assert.match(ip6.textContent, /not confirmed/);
+    assert(button.hidden && !fields['ts-pause'].disabled);
+    await ctx.refreshTailscaleStatus({...data,state:'Running'});
+    assert(!button.hidden && ip6.textContent === 'Assigned but not active');
+}
 async function testRouting() {
     const {ctx, fields, data, box} = await reload(null);
     Object.assign(data, {state:'Running', online:true, canPause:true, warnings:[], acceptRoutes:false});
@@ -432,6 +480,7 @@ async function testControls() {
 }
 (async () => {
     await testControls();
+    await testRestart();
     await testRouting();
     await testSubnetChoices();
     await testRouteWarning(true);
@@ -478,6 +527,7 @@ async function testControls() {
         completed.data.ip6State = state;
         await completed.ctx.refreshTailscaleStatus();
         assert.equal(completed.fields['ts-ip6'].textContent, text);
+        assert.equal(completed.fields['ts-restart'].hidden, state !== 'inactive');
     }
     completed.data.mediaBridge = true;
     completed.data.ip6State = 'routerDisabled';

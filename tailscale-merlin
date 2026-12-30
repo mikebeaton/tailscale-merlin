@@ -248,7 +248,7 @@ case $hook in
             start:tailscalereg_[ckn]*)
                 nohup /jffs/addons/tailscale-merlin/ui.sh setup "${2#tailscalereg_}" </dev/null >/dev/null 2>&1 &
                 ;;
-            start:tailscalepause|start:tailscaleresume|start:tailscalelogout)
+            start:tailscalepause|start:tailscaleresume|start:tailscalelogout|start:tailscalerestart)
                 nohup /jffs/addons/tailscale-merlin/ui.sh "${2#tailscale}" </dev/null >/dev/null 2>&1 &
                 ;;
             start:tailscalefwd_*)
@@ -283,8 +283,8 @@ case ${1:-} in
         flock -n 6 || fail 'Another install, migration or uninstall is running'
         ;;
     usb-available) usb_list | grep -q .; exit $?;;
-    start|stop|mount|unmount|install|cli|update|repair|check|rotate-log) ;;
-    *) fail "Usage: $self install|start|stop|cli ...|update|migrate|uninstall";;
+    start|stop|restart|mount|unmount|install|cli|update|repair|check|rotate-log) ;;
+    *) fail "Usage: $self install|start|stop|restart|cli ...|update|migrate|uninstall";;
 esac
 mkdir -p "$run"
 exec 9>"$run/lock"
@@ -293,7 +293,7 @@ case $1 in
     migrate)
         exec 7>"$run/route.lock"
         flock -n 7 && flock -n 9 || fail 'Service busy; try again later';;
-    update) flock -n 9 || fail 'Service busy';;
+    restart|update) flock -n 9 || fail 'Service busy';;
     *) flock -x 9;;
 esac
 grep -Eq ' /jffs (jffs2|ubifs) rw,' /proc/mounts || fail 'JFFS not mounted'
@@ -349,7 +349,8 @@ actual=$(manifest "$slot")
 case "$1" in
     uninstall) uninstall;;
     check) echo "Using existing Tailscale installation on $usb. Keep this drive connected permanently.";;
-    start)
+    start|restart)
+        if [ "$1" = restart ]; then stop; fi
         start "$active"
         if [ -f "$state/moving" ]; then finish_move; fi;;
     migrate) migrate "$active";;

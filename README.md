@@ -73,6 +73,8 @@ To use subnets shared by other Tailscale devices, tick **Accept routes advertise
 
 The Merlin page shows the latest status snapshot, updated once a minute. **Installation** shows where Tailscale is running, how much space is free and whether space is running low for updates. The **Health warnings** row shows **None** if the check finds no warnings or `-` if the status is unavailable. Hover over an active warning count or click it to read the messages. An amber warning beside the routes means forwarding is disabled for that protocol. If IPv4 forwarding is off while you’re advertising an IPv4 subnet, click **Enable** to turn it on system-wide for this boot. Use **Tailscale Admin** to manage devices and approve routes. The installer doesn’t enable a separate Tailscale web server.
 
+If you enable IPv6 in Merlin while Tailscale is running, its IPv6 address may show **Assigned but not active**. Click **Restart Tailscale** beside the address to apply the change. This briefly interrupts Tailscale connections.
+
 ## Updates
 
 At 04:00 router time the service checks for stable Tailscale updates. It uses Tailscale’s signed updater. Existing health warnings don’t block updates. If the new daemon doesn’t come online without new warnings within 30 seconds, the service restores the previous binaries. Check **System Log** for `TailscaleUpdate`. To update the Merlin scripts and page, rerun the latest installer.

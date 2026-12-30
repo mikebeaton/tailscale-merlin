@@ -324,7 +324,8 @@ VALUES
                 prepare_stage; fetch_packer
                 write_verified "$work/mksquashfs" "$packer" "$packer_sha"
             fi;;
-        boot|start)
+        boot|start|restart)
+            if [ "$1" = restart ]; then stop; fi
             rm -f "$run/storage-error"
             start "$active"
             reconcile

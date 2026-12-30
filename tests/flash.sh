@@ -28,9 +28,12 @@ if [ "$#" = 0 ]; then
     invoke install > "$t/output"
     cp "$t/state/current" "$t/initial"
     invoke start
+    invoke restart
+    grep -qx a "$t/running"
     expect_failure low 'Not enough free'
     cp "$t/state/flash/a.sqfs" "$t/copy"
     expect_failure corrupt 'Cannot verify or mount'
+    grep -qx a "$t/running"
     cp "$t/copy" "$t/state/flash/a.sqfs"
     expect_failure unhealthy 'Previous Tailscale version restored'
     cmp "$t/initial" "$t/state/current"
@@ -141,7 +144,10 @@ wait_healthy() {
     if [ "$scenario" = fail-move ]; then [ "$1" = "$active" ]; else [ "$scenario:${1##*/}" != unhealthy:b ]; fi
 }
 save_log() { :; }
-start() { echo "${1##*/}" > "$t/running"; }
+start() {
+    if [ "$scenario" = restart ]; then [ ! -e "$t/running" ] || exit 1; fi
+    echo "${1##*/}" > "$t/running"
+}
 stop() { rm -f "$t/running"; }
 running() { pid=42; [ -f "$t/running" ]; }
 readlink() { echo "$base/$(cat "$t/running")/tailscaled"; }
@@ -167,9 +173,9 @@ case $scenario in
     move|move-low|fail-move)
         if [ "$uuid" = flash ]; then flash_service migrate
         else find_usb; active=$base/$slot; migrate "$active"; fi;;
-    start) flash_service start;;
+    start|restart) flash_service "$scenario";;
     remove) flash_remove;;
     repair|bad-repair) flash_service repair;;
-    corrupt) echo corrupt >> "$images/$slot.sqfs"; flash_service start;;
+    corrupt) echo corrupt >> "$images/$slot.sqfs"; flash_service restart;;
     *) flash_service update;;
 esac

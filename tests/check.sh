@@ -35,7 +35,9 @@ mkdir "$t/web" "$t/run" "$t/bin"
 cat > "$t/bin/service" <<'MOCK'
 #!/bin/sh
 echo "$*" >> "$T/calls"
-if [ "$2" = logout ]; then
+if [ "$1" = restart ]; then
+    echo '    inet6 fd7a:115c:a1e0::1/128 scope global' >> "$T/tunnel6"
+elif [ "$2" = logout ]; then
     [ ! -e "$T/refuse" ] || exit 1
     echo NeedsLogin > "$T/state"
     echo '{"AdvertiseRoutes":null}' > "$T/prefs"
@@ -317,7 +319,7 @@ echo '{"AdvertiseRoutes":null}' > "$T/prefs"
 status
 jq -e '.unapproved == []' "$web/tailscale-merlin.asp" >/dev/null
 # Assigned addresses are not evidence that the tunnel can use IPv6.
-echo '{"BackendState":"Running","TailscaleIPs":["100.64.0.1","fd7a:115c:a1e0::1"]}' > "$T/health"
+echo '{"BackendState":"Running","Self":{"Online":true},"TailscaleIPs":["100.64.0.1","fd7a:115c:a1e0::1"]}' > "$T/health"
 mkdir -p "$T/conf/all" "$T/conf/tailscale0" "$T/conf/br0"
 for dir in "$T"/conf/*; do echo 1 > "$dir/disable_ipv6"; done
 status
@@ -335,8 +337,11 @@ echo '    inet6 fd7a:115c:a1e0::10/128 scope global' > "$T/tunnel6"
 echo '    inet6 fd7a:115c:a1e0::1/128 scope global tentative' >> "$T/tunnel6"
 status
 jq -e '.ip6 == null and .ip6State == "inactive"' "$web/tailscale-merlin.asp" >/dev/null
-echo '    inet6 fd7a:115c:a1e0::1/128 scope global' >> "$T/tunnel6"
-status
+# Recheck before restarting, even if a stale page still offers the button.
+: > "$T/calls"
+(sleep() { :; }; restart)
+(restart)
+[ "$(cat "$T/calls")" = restart ]
 jq -e '.ip6 == "fd7a:115c:a1e0::1" and .ip6State == "active"' "$web/tailscale-merlin.asp" >/dev/null
 # Text is preserved as JSON but cannot be interpreted as Merlin markup.
 echo '{"BackendState":"Running","Health":["First warning","<%test%> https://login.tailscale.com/a/test-only"]}' > "$T/health"

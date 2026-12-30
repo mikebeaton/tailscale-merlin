@@ -404,6 +404,24 @@ route() {
     status
 }
 
+# Recheck before interrupting a connection: the page may be out of date.
+restart() {
+    exec 7>/var/run/tailscale-merlin/route.lock
+    flock -x 7
+    status
+    jq -e '.state == "Running" and .ip6State == "inactive"' "$web/tailscale-merlin.asp" >/dev/null || return 0
+    /jffs/scripts/tailscale-merlin restart
+    flock -u 7
+    # The LocalAPI can respond before the tunnel address is installed.
+    i=0
+    while [ "$i" -lt 12 ]; do
+        sleep 1
+        status
+        if jq -e '.online and .ip6State == "active"' "$web/tailscale-merlin.asp" >/dev/null; then return; fi
+        i=$((i+1))
+    done
+}
+
 # Change just WantRunning, as in tailscale down and a bare up on a registered
 # profile. Don't wait indefinitely for a connection or initiate a fresh login.
 connection() {
@@ -553,6 +571,7 @@ case ${1:-} in
     forward) forward "$2";;
     route) route "$2";;
     setup) setup "$2";;
+    restart) restart;;
     pause|resume) connection "$1";;
     logout) logout;;
     ready) wait_for_daemon; status;;
@@ -560,5 +579,5 @@ case ${1:-} in
     boot) register; status;;
     remove-menu) remove_menu "$2";;
     status) status;;
-    *) echo "Usage: $0 boot|ready|restore|setup|pause|resume|logout|status|forward digest|route accept[_digest_bits]" >&2; exit 1;;
+    *) echo "Usage: $0 boot|ready|restore|setup|pause|resume|restart|logout|status|forward digest|route accept[_digest_bits]" >&2; exit 1;;
 esac
