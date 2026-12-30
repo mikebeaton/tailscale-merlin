@@ -1,7 +1,7 @@
 #!/bin/sh
 # Run in the repository root. Never touch a real service, router or account.
 set -eu
-for file in bundle.sh install.sh tailscale-merlin hooks.sh uninstall.sh ui/ui.sh; do sh -n "$file"; done
+for file in bundle.sh install.sh tailscale-merlin flash.sh migrate.sh hooks.sh uninstall.sh ui/ui.sh; do sh -n "$file"; done
 ./bundle.sh | cmp - install.sh
 sed -n '/^<script>$/,/^<\/script>$/p' ui/Tailscale_Merlin.asp | sed '1d;$d' | node --check
 node tests/register.js
@@ -16,7 +16,7 @@ trap 'rm -rf "$t"' EXIT
 mkdir -p "$t/payload/ui"
 sed -n '/^cat > tailscale-merlin /,/^# Check for conflicts/p' install.sh > "$t/extract"
 (cd "$t/payload" && sh "$t/extract")
-for file in tailscale-merlin hooks.sh uninstall.sh ui/ui.sh; do cmp "$file" "$t/payload/$file"; done
+for file in tailscale-merlin flash.sh migrate.sh hooks.sh uninstall.sh ui/ui.sh; do cmp "$file" "$t/payload/$file"; done
 page=ui/Tailscale_Merlin.asp
 version=${RELEASE_TAG:-}
 if [ -z "$version" ]; then
@@ -430,6 +430,7 @@ run=$T/run
 fail() { echo "$*" >&2; exit 1; }
 blkid() {
     case $1 in
+        /dev/sda8) echo 'device without UUID';;
         /dev/sda6) echo 'device: UUID="cccc"';;
         /dev/sdb1) echo 'device: UUID="bbbb"';;
         *) echo 'device: UUID="aaaa"';;
@@ -437,7 +438,7 @@ blkid() {
 }
 mount_path() { printf '%s/%s\n' "$T" "${1##*/}" | sed 's/\\040/ /g'; }
 free_kb() { case $1 in */Small) echo 100;; *) echo 300000;; esac; }
-mkdir "$T/My Drive" "$T/Other" "$T/Renamed"
+mkdir "$T/My Drive" "$T/Other" "$T/Renamed" "$T/Small" "$T/NoUUID" "$T/RO" "$T/Noexec" "$T/Old"
 cat > "$T/mounts" <<'MOUNTS'
 /dev/sda1 /tmp/mnt/Flash vfat rw,relatime
 /dev/sda2 /tmp/mnt/Windows tntfs rw,relatime
@@ -445,9 +446,16 @@ cat > "$T/mounts" <<'MOUNTS'
 /dev/sda4 /tmp/mnt/RO ext4 ro,relatime
 /dev/sda5 /tmp/mnt/Noexec ext4 rw,noexec
 /dev/sda6 /tmp/mnt/Small ext4 rw,relatime
-/dev/sda7 /tmp/mnt/My\040Drive ext4 rw,relatime
-/dev/sdb1 /tmp/mnt/Other ext4 rw,relatime
+/dev/sda8 /tmp/mnt/NoUUID ext4 rw,relatime
 MOUNTS
+[ -z "$(usb_list)" ]
+mkdir "$T/My Drive/.tailscale"
+printf '%s\n' '/dev/sda7 /tmp/mnt/My\040Drive ext4 rw,relatime' >> "$T/mounts"
+[ -z "$(usb_list)" ]
+rmdir "$T/My Drive/.tailscale"
+[ "$(usb_list)" = "aaaa $T/My Drive" ]
+[ ! -e "$run/choices" ]
+echo '/dev/sdb1 /tmp/mnt/Other ext4 rw,relatime' >> "$T/mounts"
 echo 2 > "$T/choice"
 choose_usb > "$T/list"
 find_usb
@@ -462,9 +470,10 @@ find_usb
 echo '/dev/sdb1 /tmp/mnt/Renamed ext4 rw,relatime' > "$T/mounts"
 if find_usb; then exit 1; fi
 MOCK
-sh "$t/usb"
+sh -eu "$t/usb"
 
 sh tests/update.sh
+sh tests/flash.sh
 
 # Exercise the sidebar in a temporary web root, without mounting anything.
 sed -n '/^page=/,/^# Only publish/p' ui/ui.sh | sed 's|/tmp/|$T/|g; s|/proc/mounts|$T/menu-mounts|g' > "$t/menu-test"

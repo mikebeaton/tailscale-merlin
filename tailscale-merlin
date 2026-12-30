@@ -8,6 +8,9 @@ state=/jffs/tailscale
 run=/var/run/tailscale-merlin
 self=/jffs/scripts/tailscale-merlin
 job=TailscaleUpdate
+addon=/jffs/addons/tailscale-merlin
+# The installer checks the new code before replacing any installed scripts.
+case $0:${1:-} in ./tailscale-merlin:install|./tailscale-merlin:check) addon=.;; esac
 
 log() { logger -t "$job" "$*"; echo "$*" >&2; }
 fail() { log "$*"; exit 1; }
@@ -21,25 +24,29 @@ volume_id() {
 }
 mount_path() { printf '%s\n' "$1" | sed 's/\\040/ /g'; }
 free_kb() { df -Pk "$1" | awk 'NR==2 {print $4+0}'; }
+# Status checks must not overwrite a concurrent installer's volume choices.
+usb_list() {
+    volumes | while read -r dev path fs opts; do
+        path=$(mount_path "$path")
+        id=$(volume_id "$dev" "$path" "$fs" "$opts") || continue
+        [ -n "$id" ] || continue
+        [ -d "$path" ] && [ ! -e "$path/.tailscale" ] && [ ! -L "$path/.tailscale" ] || continue
+        kb=$(free_kb "$path")
+        [ "${kb:-0}" -ge 262144 ] || continue
+        printf '%s %s\n' "$id" "$path"
+    done
+}
 choose_usb() {
     echo 'Choose a trusted ext4 volume with at least 256 MiB free.'
-    echo 'You will need to keep this USB drive connected permanently: stock Tailscale'
-    echo 'is too large for internal storage on routers such as the RT-AX86U.'
+    echo 'Keep this USB drive connected permanently. Tailscale will run from it.'
     echo '(After installation, do not share the volume root or .tailscale for writing: the'
     echo 'programs run as root. Other SMB shares on the volume are okay.)'
-    volumes > "$run/volumes"
+    usb_list > "$run/choices"
     set --
-    while read -r dev path fs opts; do
-        path=$(mount_path "$path")
-        id=$(volume_id "$dev" "$path" "$fs" "$opts") || id=
-        name="$path ($dev, $fs)"
-        if [ -z "$id" ]; then echo "  - $name: needs writable, executable ext4 with a UUID"; continue; fi
-        kb=$(free_kb "$path")
-        if [ "${kb:-0}" -lt 262144 ]; then echo "  - $name: insufficient space"; continue; fi
-        if [ -e "$path/.tailscale" ] || [ -L "$path/.tailscale" ]; then echo "  - $name: .tailscale already exists"; continue; fi
+    while read -r id path; do
         set -- "$@" "$id"
-        echo "  $#. $name: $((kb / 1024)) MiB free"
-    done < "$run/volumes"
+        echo "  $#. $path"
+    done < "$run/choices"
     [ "$#" -gt 0 ] || fail 'No suitable USB volume. Connect a writable ext4 drive and retry.'
     # stdin may be the installer itself (curl | /bin/sh).
     printf 'Volume number (Enter to cancel): '
@@ -68,6 +75,15 @@ manifest() {
     # Use relative names so a different mount point does not change the manifest.
     (cd "$base" && openssl dgst -sha256 -r "$1/tailscale" "$1/tailscaled")
 }
+remove_slots() (
+    # Never recursively delete the USB or state directories (e.g. Taildrop files).
+    for slot in "$1/a" "$1/b"; do
+        if [ -d "$slot" ] && [ ! -L "$slot" ]; then
+            rm -f "$slot/tailscale" "$slot/tailscaled"
+            rmdir "$slot" 2>/dev/null || :
+        fi
+    done
+)
 space() { [ "$(free_kb "$usb")" -ge 262144 ] || fail 'Need 256 MiB free on USB'; }
 
 # Only signal the expected process, even if a stale PID has been reused.
@@ -100,12 +116,12 @@ start() {
     fi
     # Start clean, then append so writes follow the new end after rotation.
     : > "$run/daemon.log"
-    nohup "$1/tailscaled" --tun=tailscale0 --statedir="$state" 9>&- </dev/null >>"$run/daemon.log" 2>&1 &
+    nohup "$1/tailscaled" --tun=tailscale0 --statedir="$state" 6>&- 7>&- 9>&- </dev/null >>"$run/daemon.log" 2>&1 &
     echo "$!" > "$run/pid"
     # Wait for the saved preferences without holding up Merlin or inheriting
     # the service lock: UI route changes take route.lock before this lock.
     if [ -f "$state/forward-lan" ]; then
-        nohup /jffs/addons/tailscale-merlin/ui.sh restore 9>&- </dev/null >/dev/null 2>&1 &
+        nohup /jffs/addons/tailscale-merlin/ui.sh restore 6>&- 7>&- 9>&- </dev/null >/dev/null 2>&1 &
     fi
 }
 
@@ -127,7 +143,7 @@ rotate_log() {
 # Compare both the candidate and any rollback with the pre-update state.
 online_warnings() {
     running && [ "$(readlink "/proc/$pid/exe")" = "$1/tailscaled" ] || return 1
-    report=$("$1/tailscale" status --json --peers=false) || return 1
+    report=$("${2:-$1}/tailscale" status --json --peers=false) || return 1
     printf '%s\n' "$report" | jq -ces '
         select(length == 1) | .[0] |
         select(.BackendState == "Running" and .Self.Online == true) |
@@ -137,7 +153,7 @@ wait_healthy() {
     n=0
     while [ "$n" -lt 30 ]; do
         sleep 1
-        if after=$(online_warnings "$1" 2>/dev/null) &&
+        if after=$(online_warnings "$1" "${3:-$1}" 2>/dev/null) &&
             printf '%s\n' "$after" | jq -e --argjson before "$2" '(. - $before) == []' >/dev/null; then
             return 0
         fi
@@ -147,26 +163,29 @@ wait_healthy() {
 }
 
 # Only the initial package needs a pinned checksum. Subsequent updates use distsign.
-install() {
-    space
+download_initial() {
     pkg=tailscale_1.106.6_arm64
     sha=76acc25127c51ea02241030e996e986144d8b9e1097140bba84bd37853ed0c28
-    printf 'Installing on %s...\n' "$usb"
-    mkdir "$base"
-    trap 'rm -rf "$base/a"; rm -f "$base/install.tgz"; rmdir "$base"' EXIT
-    mkdir "$base/a"
-    file=$base/install.tgz
-    echo "Downloading $pkg.tgz from pkgs.tailscale.com to USB..."
+    file=$1/install.tgz
+    echo "Downloading $pkg.tgz from pkgs.tailscale.com..."
     curl -fS --progress-bar --max-time 180 "https://pkgs.tailscale.com/stable/$pkg.tgz" -o "$file"
     echo 'Verifying the download (SHA-256)...'
     sum=$(openssl dgst -sha256 -r "$file")
     [ "${sum%% *}" = "$sha" ] || fail 'Archive checksum mismatch'
     for name in tailscale tailscaled; do
-        echo "Extracting $name to USB..."
-        tar -xzOf "$file" "$pkg/$name" > "$base/a/$name"
-        chmod 700 "$base/a/$name"
+        echo "Extracting $name..."
+        tar -xzOf "$file" "$pkg/$name" > "$1/$name"
+        chmod 700 "$1/$name"
     done
     rm "$file"
+}
+install() {
+    space
+    printf 'Installing on %s...\n' "$usb"
+    mkdir "$base"
+    trap 'rm -rf "$base/a"; rmdir "$base"' EXIT
+    mkdir "$base/a"
+    download_initial "$base/a"
     echo 'Saving checksums and flushing writes to USB...'
     manifest a > "$state/current.new"
     sync
@@ -174,6 +193,11 @@ install() {
     trap - EXIT
 }
 
+signed_update() {
+    XDG_CACHE_HOME=$1 "$1/tailscale" update --yes --track=stable >"$run/update.log" 2>&1 || fail "Update failed: see $run/update.log"
+    # A successful check need not change the installed version.
+    touch "$state/last-check" || log 'Could not record update check time'
+}
 update() {
     before=$(online_warnings "$active") || fail 'Update skipped: cannot confirm current daemon is online'
     space
@@ -183,9 +207,7 @@ update() {
     rm -rf "$candidate"
     mkdir "$candidate"
     ln "$active/tailscale" "$active/tailscaled" "$candidate/"
-    XDG_CACHE_HOME=$candidate "$candidate/tailscale" update --yes --track=stable >"$run/update.log" 2>&1 || fail "Update failed: see $run/update.log"
-    # A successful check need not change the installed version.
-    touch "$state/last-check" || log 'Could not record update check time'
+    signed_update "$candidate"
     if cmp -s "$active/tailscaled" "$candidate/tailscaled" && cmp -s "$active/tailscale" "$candidate/tailscale"; then
         log 'Already up to date'; return
     fi
@@ -251,13 +273,21 @@ case ${1:-} in
         . /jffs/addons/tailscale-merlin/uninstall.sh
         confirm_uninstall
         ;;
-    start|stop|mount|unmount|install|cli|update|check|rotate-log) ;;
-    *) fail "Usage: $self install|start|stop|cli ...|update|uninstall";;
+    migrate)
+        exec 6>/tmp/tailscale-merlin-install.lock
+        flock -n 6 || fail 'Another install, migration or uninstall is running'
+        ;;
+    usb-available) usb_list | grep -q .; exit $?;;
+    start|stop|mount|unmount|install|cli|update|repair|check|rotate-log) ;;
+    *) fail "Usage: $self install|start|stop|cli ...|update|migrate|uninstall";;
 esac
 mkdir -p "$run"
 exec 9>"$run/lock"
 case $1 in
     rotate-log) flock -n 9 || exit 0; rotate_log; exit 0;;
+    migrate)
+        exec 7>"$run/route.lock"
+        flock -n 7 && flock -n 9 || fail 'Service busy; try again later';;
     update) flock -n 9 || fail 'Service busy';;
     *) flock -x 9;;
 esac
@@ -265,9 +295,21 @@ grep -Eq ' /jffs (jffs2|ubifs) rw,' /proc/mounts || fail 'JFFS not mounted'
 if [ "$1" = install ]; then
     [ "$(uname -m)" = aarch64 ] || fail 'ARM64 required'
     [ ! -e "$state/current" ] || fail 'Already installed'
+    . "$addon/flash.sh"
+    choose_storage
     choose_usb
 else
     read -r slot uuid < "$state/current"
+    if [ "$1" = migrate ] || [ -f "$state/moving" ]; then . "$addon/migrate.sh"; fi
+    if [ "$uuid" = flash ]; then
+        case $1 in
+            mount) if [ -f "$state/moving" ]; then finish_move defer; fi; exit 0;;
+            unmount) exit 0;;
+        esac
+        . "$addon/flash.sh"
+        flash_service "$@"
+        exit 0
+    fi
 fi
 legacy=false
 if [ -z "$uuid" ]; then
@@ -288,6 +330,7 @@ case $1 in
     install) mkdir -p "$state"; install; exit 0;;
 esac
 if [ "$1" = stop ]; then stop; exit 0; fi
+if [ "$1" = start ] || [ "$1" = check ]; then printf '%s\n' "$usb" > "$run/volume"; fi
 [ ! -L "$base" ] || fail 'Unexpected link on USB'
 case "$slot" in a|b) active=$base/$slot;; *) fail 'Invalid slot';; esac
 if $legacy; then
@@ -301,7 +344,10 @@ actual=$(manifest "$slot")
 case "$1" in
     uninstall) uninstall;;
     check) echo "Using existing Tailscale installation on $usb. Keep this drive connected permanently.";;
-    start) start "$active";;
+    start)
+        start "$active"
+        if [ -f "$state/moving" ]; then finish_move; fi;;
+    migrate) migrate "$active";;
     update) update;;
     cli) shift; exec 9>&-; exec "$active/tailscale" "$@";;
 esac

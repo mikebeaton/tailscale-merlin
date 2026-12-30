@@ -87,7 +87,7 @@ for i in 1 2 3 4 5; do
     [ ! -f "$web/tailscale-merlin.asp" ] || break
     sleep 1
 done
-jq -e '.time > 0 and .state == "Running"' "$web/tailscale-merlin.asp" >/dev/null
+jq -e '.time > 0 and .state == "Running" and .migrationTarget == "flash"' "$web/tailscale-merlin.asp" >/dev/null
 [ ! -s "$root/started" ]
 # The actual service should react only to our selected USB volume.
 : > "$root/started"

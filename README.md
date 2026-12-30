@@ -1,28 +1,41 @@
 # Stock Tailscale on Asuswrt-Merlin
 
-- **Stock Tailscale.** Official, unmodified ARM64 binaries downloaded directly from Tailscale. Runs in kernel mode, with no additional packages required.
+- **Stock Tailscale.** Official, unmodified ARM64 binaries downloaded directly from Tailscale. Runs in kernel mode.
+- **Internal flash or USB.** Install Tailscale on USB, or install on internal flash even if it has less space than the uncompressed Tailscale requires (uses SquashFS and [mksquashfs-minimal](https://github.com/mikebeaton/mksquashfs-minimal)).
 - **Native Merlin WebUI integration.** Register, unregister, pause and resume Tailscale, check connection status and health warnings, and manage subnet routing under **Advanced Settings → Tailscale**.
 - **Automatic subnet discovery.** Select individual LAN, WAN and configured static routes to advertise. Accept routes from other Tailscale devices. Manage existing advertisements even after your network configuration changes.
 - **Routing safeguards.** Automatically manage IPv4 forwarding, warn before changes that could prevent local access to your router, and identify active routing conflicts.
 - **Wireless Router, Access Point and Media Bridge support.** Reach your LAN even when this router isn’t your internet gateway. Tested in all three modes on the RT-AX86U.
 - **Automatic signed updates and rollback.** Daily checks for signed updates from Tailscale’s stable channel. Automatically restore the previous version if an update fails its health check.
-- **Internal key storage and startup integrity checks.** The programs run from USB, but device keys, configuration and trusted executable checksums stay on the router’s internal flash. Executables are verified before startup.
+- **Internal key storage and startup integrity checks.** Device keys, configuration and trusted executable checksums stay on the router’s internal flash. Executables are verified before startup.
 
 ## Install
 
-**The USB drive must stay connected permanently.** The official Tailscale programs take about 70 MiB, more than the RT-AX86U’s entire writable internal partition (47 MiB). They run directly from the drive, not just during installation.
-
-1. Connect a trusted **ext4** USB volume with at least **256 MiB free**. Any volume name is fine. The installer creates a `.tailscale` directory and doesn’t format the drive. Don’t share the volume root or `.tailscale` for writing: the programs run as root. Merlin can automatically share ordinary top-level folders over SMB.
-2. In Merlin, go to **Administration → System**. Enable **SSH** (LAN only) and **JFFS custom scripts and configs**. SSH public-key authentication is recommended but not required.
-3. SSH into the router and run the [latest stable installer](https://github.com/mikebeaton/tailscale-merlin/releases/latest):
+1. In Merlin, go to **Administration → System**. Enable **SSH** (LAN only) and **JFFS custom scripts and configs**. SSH public-key authentication is recommended but not required.
+2. SSH into the router and run the [latest stable installer](https://github.com/mikebeaton/tailscale-merlin/releases/latest):
 
    ```sh
    curl -fsSL https://github.com/mikebeaton/tailscale-merlin/releases/latest/download/install.sh | /bin/sh
    ```
 
-4. Enter the number of the volume to use. The installer remembers your choice for future updates. Once installation finishes, you can close SSH.
+3. Choose **USB drive** and select a volume, or choose **Internal flash** and wait for compression before confirming. Once installation finishes, you can close SSH. Rerunning the installer keeps your existing storage choice. To move an existing installation, see [Change storage](#change-storage).
 
-The installer adds one marked line to each shared Merlin hook, preserving other add-ons’ commands. Upgrading replaces the hook links from earlier versions with ordinary shell scripts. The installer stops if it finds a link to another program or a hook it can’t safely edit.
+Choose where to run Tailscale:
+
+- **Internal flash** does not require a permanently connected USB device, but does share `/jffs` with Merlin and other add-ons. For example, on an RT-AX86U with 45 MiB free of 47 MiB, expect about **12 MiB free after installation** and **7–8 MiB during updates**.
+- **USB** leaves more free space on the internal flash, but requires a **permanently connected** USB drive. Before running the installer, connect a trusted **ext4** volume with at least **256 MiB free**. The installer creates `.tailscale` without formatting the drive. Don’t share that directory or the volume root for writing: the programs run as root. Merlin still can (and by default still does) automatically share ordinary top-level folders over SMB.
+
+## Change storage
+
+You can move between USB and internal flash without re-registering. Tailscale must be online to migrate. In **Advanced Settings → Tailscale**, click **Change to USB storage** or **Change to flash storage** to see the command. When running from flash, the link appears only if a suitable USB volume is available. Click the refresh arrow after connecting a drive to check immediately. SSH into the router from the LAN, **not through Tailscale**, and run:
+
+```sh
+/jffs/scripts/tailscale-merlin migrate
+```
+
+The command copies the installed programs without downloading Tailscale again. Moving to flash also downloads and verifies the compression tool. Moving to USB needs no compression or large temporary files on flash, so you can still move if a Tailscale update no longer fits.
+
+Tailscale will restart briefly. The router switches storage only after the new daemon passes its health check, then removes the previous programs. It keeps your device identity, settings and update history. If moving to flash, wait for confirmation before disconnecting the drive.
 
 ## Register the router
 
@@ -56,31 +69,34 @@ To use subnets shared by other Tailscale devices, tick **Accept routes advertise
 
 ## Status
 
-The Merlin page shows the latest status snapshot, updated once a minute. The **Health warnings** row shows **None** if the check finds no warnings or `-` if the status is unavailable. Hover over an active warning count or click it to read the messages. An amber warning beside the routes means forwarding is disabled for that protocol. If IPv4 forwarding is off while you’re advertising an IPv4 subnet, click **Enable** to turn it on system-wide for this boot. Use **Tailscale Admin** to manage devices and approve routes. The installer doesn’t enable a separate Tailscale web server.
+The Merlin page shows the latest status snapshot, updated once a minute. **Installation** shows where Tailscale is running, how much space is free and whether space is running low for updates. The **Health warnings** row shows **None** if the check finds no warnings or `-` if the status is unavailable. Hover over an active warning count or click it to read the messages. An amber warning beside the routes means forwarding is disabled for that protocol. If IPv4 forwarding is off while you’re advertising an IPv4 subnet, click **Enable** to turn it on system-wide for this boot. Use **Tailscale Admin** to manage devices and approve routes. The installer doesn’t enable a separate Tailscale web server.
 
 ## Updates
 
 At 04:00 router time the service checks for stable Tailscale updates. It uses Tailscale’s signed updater. Existing health warnings don’t block updates. If the new daemon doesn’t come online without new warnings within 30 seconds, the service restores the previous binaries. Check **System Log** for `TailscaleUpdate`. To update the Merlin scripts and page, rerun the latest installer.
 
+**Internal flash updates.** The updater prepares the new programs in RAM while Tailscale is running. It keeps the old daemon on flash until the new one passes its health check. To fit both, it temporarily moves the command-line tool (`tailscale`) into RAM. It checks the actual image sizes before switching and budgets at least 6 MiB of free flash for other uses. If space is insufficient, free space on `/jffs` or [move to USB](#change-storage), then retry.
+
+If power fails during an update, the router can start the last committed daemon without internet access. If the command-line tool is missing, it tries to download the matching version and verifies it against the saved checksum. Some controls, including registration and route changes, need that tool. To retry recovery or an update, SSH into the router and run `/jffs/scripts/tailscale-merlin update`.
+
 ### How the router verifies Tailscale
 
 **Downloads.** The installer includes [Tailscale’s published SHA-256 checksum](https://pkgs.tailscale.com/stable/tailscale_1.106.6_arm64.tgz.sha256) for the official 1.106.6 ARM64 archive. It checks the download against that value before extracting either program. Subsequent updates use Tailscale’s own signature verification system (`distsign`).
 
-**Startup.** The router calculates a separate SHA-256 checksum for each executable, `tailscale` and `tailscaled`. It saves both in `/jffs/tailscale/current` on internal flash, alongside the active installation slot and the USB volume’s unique identifier (UUID). After an update, the new checksums replace the previous ones only if the new version passes its health check.
+**Startup.** The router checks the executables against SHA-256 checksums saved in `/jffs/tailscale/current`. After an update, it replaces the checksums only if the new daemon passes its health check.
 
-Before starting the installed version, the router recalculates both checksums from the USB drive. If either differs from the saved value, it refuses to start Tailscale.
-
-The programs run as root. If the checksums were on the removable drive, someone could replace both the programs and the checksums. Keeping the checksums on the router protects against changes to the drive alone, not against someone with administrator access to the router.
+- **USB:** the router identifies the volume by its UUID and verifies both programs before startup. Keeping the checksums off the removable drive protects against changes to the drive alone, not against someone with administrator access to the router.
+- **Internal flash:** the installer automatically downloads and verifies [mksquashfs-minimal](https://github.com/mikebeaton/mksquashfs-minimal). It keeps the tool on flash and checks it before use. This compresses the unmodified programs into separate read-only filesystems. The router checks each image before mounting it and compares the program inside with the original. The kernel decompresses data as needed. USB installations don’t use this tool.
 
 ## Uninstall
 
-Leave the selected USB drive connected. SSH into the router from the LAN, **not through Tailscale**, and run:
+If you installed on USB, leave that drive connected. SSH into the router from the LAN, **not through Tailscale**, and run:
 
 ```sh
 /jffs/scripts/tailscale-merlin uninstall
 ```
 
-Type `y` to confirm or `n` to cancel. Enter alone repeats the question. This stops Tailscale, deletes its local keys, settings and USB binaries, and removes the integration’s scripts, scheduled jobs and hook entries. It keeps received Taildrop files and leaves other add-ons in place.
+Type `y` to confirm or `n` to cancel. Enter alone repeats the question. This stops Tailscale, deletes its local keys, settings and installed programs, and removes the integration’s scripts, scheduled jobs and hook entries. It keeps received Taildrop files and leaves other add-ons in place.
 
 In Access Point and Media Bridge modes, if tailscale-merlin enabled IPv4 forwarding during this boot, the uninstaller asks whether to turn it off. Press **Enter** to turn it off (recommended), or type `n` to leave it on if another service needs it. Either choice continues the uninstall.
 

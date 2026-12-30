@@ -1,5 +1,5 @@
 #!/bin/sh
-# Run through the service so removal uses the same USB, checksum and PID checks.
+# Run through the service so removal uses the same storage and PID checks.
 if [ "${0##*/}" = uninstall.sh ]; then exec /jffs/scripts/tailscale-merlin uninstall; fi
 
 owns_forwarding() {
@@ -22,7 +22,7 @@ ask_yes_no() {
 
 confirm_uninstall() {
     echo 'Uninstall tailscale-merlin? Use a local connection, not Tailscale.'
-    echo 'This stops Tailscale and deletes its local device keys, settings and USB binaries.'
+    echo 'This stops Tailscale and deletes its local device keys, settings and installed programs.'
     echo 'It does not remove the device from Tailscale Admin.'
     exec 4</dev/tty
     if ! ask_yes_no 'Continue with uninstall? [y/n]'; then
@@ -89,10 +89,12 @@ uninstall() {
     echo 'Stopping Tailscale and removing its hooks and schedules...'
     stop
     if pidof tailscaled >/dev/null; then fail 'A tailscaled process is still running'; fi
+    if [ -f "$state/moving" ]; then finish_move; fi
+    if [ "$uuid" = flash ]; then flash_remove; fi
     if $restore_forwarding && owns_forwarding; then
         echo 0 > /proc/sys/net/ipv4/ip_forward || echo 'Reboot to restore normal IPv4 forwarding.'
     fi
-    rm -f "$run/forwarding"
+    rm -f "$run/forwarding" "$run/volume" "$run/storage-error" "$run/flash-min"
     apply_hooks remove
     cru d "$job"
     cru d TailscaleStatus
@@ -102,17 +104,11 @@ uninstall() {
     if grep -q 'id="ts-status"' "$web/Tailscale_Merlin.asp" 2>/dev/null; then
         rm -f "$web/Tailscale_Merlin.asp"
     fi
-    # Never recursively delete the USB or state directories (e.g. Taildrop files).
-    for slot in "$base/a" "$base/b"; do
-        if [ -d "$slot" ]; then
-            rm -f "$slot/tailscale" "$slot/tailscaled"
-            rmdir "$slot" 2>/dev/null || :
-        fi
-    done
+    remove_slots "$base"
     clean_state
-    rm -f "$state/current" "$state/current.new" "$state/last-check" "$state/forward-lan" "$state/tailscaled.state" \
+    rm -f "$state/current" "$state/current.new" "$state/moving.new" "$state/last-check" "$state/forward-lan" "$state/tailscaled.state" \
         "$state/derpmap.cached.json" "$state/tailscaled.log.conf" "$state/tailscaled.log1.txt" "$state/tailscaled.log2.txt"
-    rm -f "$addon/Tailscale_Merlin.asp" "$addon/ui.sh" "$addon/hooks.sh" "$addon/uninstall.sh" "$service"
+    rm -f "$addon/Tailscale_Merlin.asp" "$addon/ui.sh" "$addon/hooks.sh" "$addon/flash.sh" "$addon/migrate.sh" "$addon/uninstall.sh" "$service"
     for dir in "$base" "$state" "$addon"; do
         rmdir "$dir" 2>/dev/null || echo "Left remaining files in $dir for you to review."
     done

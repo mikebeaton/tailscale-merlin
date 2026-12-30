@@ -167,6 +167,7 @@ async function testRefresh() {
     const {ctx, fields, data, box} = await reload(null);
     Object.assign(data, {state:'Running', online:true, warnings:[], acceptRoutes:false, time:Date.now()/1000-60});
     await ctx.refreshTailscaleStatus();
+    assert(fields['ts-change-storage'].hidden);
     box().checked = true;
     box().onchange();
     let reads = 0;
@@ -182,7 +183,7 @@ async function testRefresh() {
         // The previous snapshot on the router is newer than the one shown.
         ++reads;
         if (reads > 3) throw Error('Unexpected poll');
-        return {json:async () => ({...data,time:data.time+(reads < 3 ? 15 : 30),warnings:['New']})};
+        return {json:async () => ({...data,time:data.time+(reads < 3 ? 15 : 30),warnings:['New'],migrationTarget:'usb'})};
     };
     const refresh = ctx.refreshNow();
     assert(fields['ts-refresh'].disabled);
@@ -191,6 +192,17 @@ async function testRefresh() {
     assert.deepEqual(actions, ['start_tailscalestatus']);
     assert.equal(reads, 3);
     assert.equal(fields['ts-details'].textContent, 'New');
+    assert(!fields['ts-change-storage'].hidden);
+    assert.equal(fields['ts-change-storage'].textContent, 'Change to USB storage');
+    assert.equal(fields['ts-migrate-title'].textContent, 'Move Tailscale to USB');
+    assert.match(fields['ts-migrate-drive'].textContent, /connected permanently/);
+    await ctx.refreshTailscaleStatus({...data,migrationTarget:'flash'});
+    assert(!fields['ts-change-storage'].hidden);
+    assert.equal(fields['ts-change-storage'].textContent, 'Change to flash storage');
+    assert.equal(fields['ts-migrate-title'].textContent, 'Move Tailscale to internal flash');
+    assert.match(fields['ts-migrate-drive'].textContent, /until .*succeeded/);
+    await ctx.refreshTailscaleStatus({...data,migrationTarget:''});
+    assert(fields['ts-change-storage'].hidden);
     assert(box().checked && !fields['ts-apply'].disabled);
     const time = fields['ts-time'].textContent;
     ctx.fetch = async () => { throw Error('Offline'); };
@@ -445,9 +457,16 @@ async function testControls() {
     assert.equal(completed.fields['ts-join-note'].textContent, '');
     assert.equal(completed.fields['ts-checked'].textContent, 'n/a');
     assert.equal(completed.fields['ts-updated'].textContent, 'n/a');
+    completed.data.storage = 'Internal flash · 9.0 MiB free of 47.0 MiB';
+    completed.data.storageWarning = 'Low space';
+    await completed.ctx.refreshTailscaleStatus();
+    assert.equal(completed.fields['ts-storage'].textContent, completed.data.storage);
+    assert.equal(completed.fields['ts-storage-note'].textContent, ' · Low space');
+    completed.data.storageWarning = null;
     completed.data.lastChecked = 1798516800;
     completed.data.lastUpdated = 1798503929;
     await completed.ctx.refreshTailscaleStatus();
+    assert.equal(completed.fields['ts-storage-note'].textContent, '');
     assert.match(completed.fields['ts-checked'].textContent, /Dec 2026/);
     assert.match(completed.fields['ts-updated'].textContent, /Dec 2026/);
     assert.notEqual(completed.fields['ts-checked'].textContent, completed.fields['ts-updated'].textContent);

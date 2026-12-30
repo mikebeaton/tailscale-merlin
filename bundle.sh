@@ -30,7 +30,7 @@ trap 'rm -rf "$tmp"' EXIT
 cd "$tmp"
 mkdir ui
 HEADER
-for file in tailscale-merlin hooks.sh uninstall.sh ui/ui.sh ui/Tailscale_Merlin.asp; do
+for file in tailscale-merlin flash.sh migrate.sh hooks.sh uninstall.sh ui/ui.sh ui/Tailscale_Merlin.asp; do
     echo "cat > $file <<'END_MERLIN_FILE'"
     if [ "$file" = ui/Tailscale_Merlin.asp ]; then
         sed "s|<!--build-version-->| $version|" "$file"
@@ -41,7 +41,7 @@ for file in tailscale-merlin hooks.sh uninstall.sh ui/ui.sh ui/Tailscale_Merlin.
 done
 cat <<'INSTALL'
 # Check for conflicts before touching the existing installation.
-echo 'Checking Merlin, USB storage and startup scripts...'
+echo 'Checking Merlin, storage and startup scripts...'
 scripts=/jffs/scripts
 service=$scripts/tailscale-merlin
 addon=/jffs/addons/tailscale-merlin
@@ -73,9 +73,9 @@ if [ -e "$service" ] || [ -L "$service" ]; then
 fi
 if [ ! -f /jffs/tailscale/current ]; then
     if pidof tailscaled >/dev/null; then fail 'Another tailscaled is running'; fi
-    /bin/sh tailscale-merlin install
+    /bin/sh ./tailscale-merlin install
 else
-    /bin/sh tailscale-merlin check
+    /bin/sh ./tailscale-merlin check
 fi
 # The previous installer could start a separate LAN login server. Stop it
 # with its own service script before replacing it, if present.
@@ -92,9 +92,11 @@ put() {
 }
 echo 'Installing the service scripts and Merlin menu...'
 mkdir -p "$scripts"
+mkdir -p "$addon"
+put flash.sh "$addon/flash.sh" 600
+put migrate.sh "$addon/migrate.sh" 600
 put tailscale-merlin "$service" 700
 apply_hooks install
-mkdir -p "$addon"
 put hooks.sh "$addon/hooks.sh" 600
 put uninstall.sh "$addon/uninstall.sh" 700
 put ui/Tailscale_Merlin.asp "$addon/Tailscale_Merlin.asp" 644

@@ -180,6 +180,37 @@ connection_status() {
         .BackendState == "Starting" or .BackendState == "NeedsMachineAuth" or
         (.BackendState == "NoState" and .HaveNodeKey == true))'
 }
+# Read the saved mount point, not a USB label supplied by the browser. A
+# disconnected drive's mount directory may now report the RAM filesystem.
+migration_target() {
+    IFS= read -r volume < /var/run/tailscale-merlin/volume || return 1
+    case $volume in
+        /jffs) /jffs/scripts/tailscale-merlin usb-available && echo usb;;
+        /tmp/mnt/*) [ -d "$volume/.tailscale" ] && echo flash;;
+        *) return 1;;
+    esac
+}
+storage_status() {
+    run=/var/run/tailscale-merlin
+    [ -s "$run/volume" ] || return 0
+    IFS= read -r volume < "$run/volume" || return 0
+    case $volume in
+        /jffs) label='Internal flash'; limit=$(cat "$run/flash-min" 2>/dev/null || echo 11264);;
+        /tmp/mnt/*) label="USB · ${volume##*/}"; limit=262144;;
+        *) return 0;;
+    esac
+    set -- $(df -Pk "$volume" 2>/dev/null | awk 'NR==2 && $1!="tmpfs" {print $2,$4}')
+    if [ "$#" != 2 ]; then echo "$label · unavailable"; return; fi
+    awk -v total="$1" -v free="$2" -v label="$label" 'BEGIN {
+        unit=total>=1048576 ? "GiB" : "MiB"; scale=unit=="GiB" ? 1048576 : 1024
+        printf "%s · %.1f %s free of %.1f %s\n",label,free/scale,unit,total/scale,unit
+    }'
+    if [ -s "$run/storage-error" ]; then cat "$run/storage-error"
+    elif [ "$2" -lt "$limit" ]; then
+        if [ "$volume" = /jffs ]; then echo 'Low flash space: updates may not fit. Consider moving to USB.'
+        else echo 'Low space: Tailscale updates may not fit.'; fi
+    fi
+}
 status() {
     prefs=$(route_prefs) || prefs='{"routes":[],"acceptRoutes":null}'
     routes=$(printf '%s' "$prefs" | jq -c '.routes')
@@ -208,7 +239,7 @@ status() {
     fi
     # Escape markup in health messages before serving the JSON as an ASP file.
     connection_status | jq -re --argjson warning "${1:-null}" --argjson choices "$choices" --arg choiceKey "$(route_key "$choices")" --arg v4 "$v4" --arg v6 "$v6" \
-        --argjson tunnelRoutes "$tunnel_routes" \
+        --arg storage "$(storage_status)" --arg migrationTarget "$(migration_target 2>/dev/null || :)" --argjson tunnelRoutes "$tunnel_routes" \
         --argjson checked "$(file_time /jffs/tailscale/last-check)" --argjson updated "$(file_time /jffs/tailscale/current)" \
         --arg tunnel6 "$tunnel6" --argjson bridge "$bridge" \
         --argjson prefs "$prefs" --arg routeKey "$(route_key "$routes")" '
@@ -218,6 +249,7 @@ status() {
         {time: now,
          state: ($s.BackendState // "Unavailable"), online: ($s.Self.Online == true), canPause: $s.canPause,
          lastChecked: $checked, lastUpdated: $updated,
+         migrationTarget: $migrationTarget, storage: ($storage | split("\n")[0]), storageWarning: ($storage | split("\n")[1]),
          version: ($s.Version // "" | split("-")[0]),
          warnings: [$s.Health[]? | strings |
              select(. != "Tailscale is stopped." or ($s.BackendState != "NeedsLogin" and $s.BackendState != "Stopped")) |

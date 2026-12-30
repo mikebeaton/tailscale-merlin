@@ -56,7 +56,8 @@
 .ts-dialog h2 {font-size:17px; margin:0 0 14px; text-shadow:1px 1px black}
 .ts-dialog p {margin:10px 0}
 #ts-conflicts {white-space:pre-line}
-#ts-saved, #ts-conflicts {display:block; background:#303c40; padding:8px 12px; overflow-wrap:anywhere}
+#ts #ts-change-storage {border:0; background:none; color:inherit; font:inherit; cursor:pointer; text-decoration:underline; padding:0; margin-left:8px}
+#ts-saved, #ts-conflicts, #ts-migrate code {display:block; background:#303c40; padding:8px 12px; overflow-wrap:anywhere}
 #ts-choice label {display:block; font-weight:bold; margin-top:16px; cursor:pointer}
 .ts-dialog .actions {display:flex; justify-content:flex-end; gap:10px; flex-wrap:wrap; margin-top:18px}
 .ts-dialog button:focus-visible {outline:2px solid white}
@@ -443,6 +444,16 @@ function refreshTailscaleStatus(snapshot) {
             get('unregister').hidden = !running && !paused;
             get('pause').value = paused ? 'Resume' : 'Pause';
             get('pause').onclick = () => changeConnection(paused ? 'resume' : 'pause');
+            get('storage').textContent = data.storage || '—';
+            const toUSB = data.migrationTarget === 'usb';
+            const changeStorage = get('change-storage');
+            changeStorage.hidden = !toUSB && data.migrationTarget !== 'flash';
+            changeStorage.textContent = toUSB ? 'Change to USB storage' : 'Change to flash storage';
+            get('migrate-title').textContent = toUSB ? 'Move Tailscale to USB' : 'Move Tailscale to internal flash';
+            get('migrate-drive').textContent = toUSB ?
+                'Keep the USB drive connected permanently. Tailscale will run from it.' :
+                'Keep the USB drive connected until the router confirms the move to internal flash succeeded.';
+            get('storage-note').textContent = data.storageWarning ? ' · ' + data.storageWarning : '';
             get('version').textContent = data.version || '—';
             get('checked').textContent = updateTime(data.lastChecked);
             get('updated').textContent = updateTime(data.lastUpdated);
@@ -482,6 +493,7 @@ function refreshTailscaleStatus(snapshot) {
             if (['NeedsLogin', 'NeedsMachineAuth', 'Starting', 'NoState'].includes(data.state)) statusTimer = setTimeout(refreshTailscaleStatus, 3000);
             return data.state !== 'Unavailable';
         }).catch(() => {
+            get('change-storage').hidden = true;
             get('enable').hidden = get('register').hidden = get('pause').hidden = get('unregister').hidden = true;
             showWarnings(null);
             subnetBoxes.forEach(box => box.disabled = true);
@@ -532,6 +544,14 @@ function refreshTailscaleStatus(snapshot) {
         </section>
     </main>
 </template>
+<dialog class="ts-dialog" id="ts-migrate" aria-labelledby="ts-migrate-title">
+    <h2 id="ts-migrate-title">Change Tailscale storage</h2>
+    <p>Connect to the router over SSH from the LAN, not through Tailscale. Run:</p>
+    <code>/jffs/scripts/tailscale-merlin migrate</code>
+    <p id="ts-migrate-drive"></p>
+    <p>Tailscale must be online and will restart briefly. Your registration and settings stay the same.</p>
+    <div class="actions"><button type="button" class="button_gen" autofocus onclick="document.getElementById('ts-migrate').close()">Close</button></div>
+</dialog>
 <dialog class="ts-dialog" id="ts-choice" aria-labelledby="ts-choice-title">
     <h2 id="ts-choice-title">Register this router with Tailscale?</h2>
     <div id="ts-list">
@@ -614,6 +634,10 @@ function refreshTailscaleStatus(snapshot) {
             <span id="ts-version">—</span>
             <span class="update-time">- Last checked: <time id="ts-checked">n/a</time></span>
             <span class="update-time">- Last updated: <time id="ts-updated">n/a</time></span>
+        </td></tr>
+        <tr><th>Installation</th><td>
+            <span id="ts-storage">—</span>
+            <button type="button" id="ts-change-storage" hidden onclick="document.getElementById('ts-migrate').showModal()"></button><span id="ts-storage-note" class="warning"></span>
         </td></tr>
     </table>
     <div class="route-actions">
