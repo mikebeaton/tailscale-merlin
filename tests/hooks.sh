@@ -16,6 +16,7 @@ case ${0##*/} in
     # Merlin also ships /usr/sbin/sh (memaccess), which can return success.
     sh) echo "$*" >> "$ROOT/wrong-shell";;
     uname) echo "${TEST_MACHINE:-aarch64}";;
+    hexdump) echo "${SHELL_CLASS:-2}";;
     nvram)
         if [ "$2" = "${FAIL_KEY:-}" ]; then echo am_addons; exit 1; fi
         case $2 in jffs2_scripts) echo 1;; rc_support) echo am_addons;; sw_mode) echo "${MODE:-3}";; wlc_psta) echo "${PSTA:-1}";; *) echo 0;; esac;;
@@ -31,7 +32,7 @@ esac
 MOCK
 chmod +x "$root/bin/mock"
 export ROOT=$root
-for cmd in sh uname nvram blkid pidof mount umount curl cru flock logger ip; do ln -s mock "$root/bin/$cmd"; done
+for cmd in sh uname hexdump nvram blkid pidof mount umount curl cru flock logger ip; do ln -s mock "$root/bin/$cmd"; done
 # Relocate absolute paths, mock volume detection and stub start().
 # Never run a daemon, change a real mount, or issue network requests.
 # The router shell supports read -t; Ubuntu's /bin/sh does not.
@@ -101,7 +102,24 @@ sed 's/^# Asuswrt-Merlin\. Install/# Asuswrt-Merlin, ARM64. Install/' "$service"
 cat "$root/old-service" > "$service"
 install_test
 grep -q '^# Asuswrt-Merlin\. Install' "$service"
-(export TEST_MACHINE=armv7l; install_test)
+# A legacy installation is native. Only a 32-bit shell on ARM64 proves both builds work.
+jq -e '.bits == ""' "$web/tailscale-merlin.asp" >/dev/null
+(export SHELL_CLASS=1; install_test)
+jq -e '.bits == "64"' "$web/tailscale-merlin.asp" >/dev/null
+(export TEST_MACHINE=armv7l SHELL_CLASS=1; install_test)
+jq -e '.bits == ""' "$web/tailscale-merlin.asp" >/dev/null
+# Retain the selected architecture and still verify the entire USB manifest.
+cp "$state/current" "$root/legacy"
+sed '1s/$/ arm/' "$root/legacy" > "$state/current"
+(export SHELL_CLASS=1; install_test)
+jq -e '.bits == "32"' "$web/tailscale-merlin.asp" >/dev/null
+sed '1s/$/ arm64/' "$root/legacy" > "$state/current"
+if TEST_MACHINE=armv7l "$service" check 2> "$root/err"; then exit 1; fi
+grep -q 'Invalid or incompatible Tailscale architecture' "$root/err"
+sed '1s/$/ invalid/' "$root/legacy" > "$state/current"
+if "$service" check 2> "$root/err"; then exit 1; fi
+grep -q 'Invalid or incompatible Tailscale architecture' "$root/err"
+sed '1s/$/ arm/' "$root/legacy" > "$state/current"
 for name in services-start services-stop unmount post-mount service-event-end; do
     path=$scripts/$name
     [ -x "$path" ] && [ ! -L "$path" ] && [ "$(grep -Fc " hook $name " "$path")" -eq 1 ] || exit 1

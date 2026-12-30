@@ -18,7 +18,7 @@ mark_usb() {
 # Also called at startup after an interrupted move. Never follow the old
 # mount path: a different disk could now have the same label.
 finish_move() (
-    read -r committed medium < "$state/current"
+    read -r committed medium arch < "$state/current"
     read -r uuid token < "$state/moving"
     [ -n "$token" ] || fail 'Invalid migration marker'
     if [ "$medium" != flash ]; then
@@ -99,7 +99,7 @@ move_to_usb() {
     echo 'Copying and verifying Tailscale on USB...'
     cp "$active/tailscaled" "$source_cli/tailscale" "$base/a/"
     sync
-    manifest a > "$state/current.new"
+    manifest a "$ts_arch" > "$state/current.new"
     [ "$(sed -n '2s/ .*//p' "$state/current.new")" = "$cli_sha" ] &&
         [ "$(sed -n '3s/ .*//p' "$state/current.new")" = "$daemon_sha" ] || fail 'USB copy failed verification'
     destination_cli=$base/a

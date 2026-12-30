@@ -244,7 +244,7 @@ status() {
     fi
     # Escape markup in health messages before serving the JSON as an ASP file.
     connection_status | jq -re --argjson warning "${1:-null}" --argjson choices "$choices" --arg choiceKey "$(route_key "$choices")" --arg v4 "$v4" --arg v6 "$v6" \
-        --arg storage "$(storage_status)" --arg migrationTarget "$(migration_target 2>/dev/null || :)" --argjson tunnelRoutes "$tunnel_routes" \
+        --arg bits "$(cat /var/run/tailscale-merlin/bits 2>/dev/null || :)" --arg storage "$(storage_status)" --arg migrationTarget "$(migration_target 2>/dev/null || :)" --argjson tunnelRoutes "$tunnel_routes" \
         --argjson checked "$(file_time /jffs/tailscale/last-check)" --argjson updated "$(file_time /jffs/tailscale/current)" \
         --arg tunnel6 "$tunnel6" --argjson bridge "$bridge" \
         --argjson prefs "$prefs" --arg routeKey "$(route_key "$routes")" '
@@ -255,7 +255,7 @@ status() {
          state: ($s.BackendState // "Unavailable"), online: ($s.Self.Online == true), canPause: $s.canPause,
          lastChecked: $checked, lastUpdated: $updated,
          migrationTarget: $migrationTarget, storage: ($storage | split("\n")[0]), storageWarning: ($storage | split("\n")[1]),
-         version: ($s.Version // "" | split("-")[0]),
+         version: ($s.Version // "" | split("-")[0]), bits: $bits,
          warnings: [$s.Health[]? | strings |
              select(. != "Tailscale is stopped." or ($s.BackendState != "NeedsLogin" and $s.BackendState != "Stopped")) |
              gsub("https://login[.]tailscale[.]com/a/[^[:space:]]+"; "[sign-in link]")],

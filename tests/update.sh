@@ -61,7 +61,7 @@ esac
 CLIENT
 chmod +x "$active/tailscale"
 echo original > "$active/tailscaled"
-manifest a > "$state/current"
+manifest a "$ts_arch" > "$state/current"
 cp "$state/current" "$run/original"
 stop() { echo stop >> "$run/events"; rm "$run/exe"; }
 start() { echo "${1##*/}" >> "$run/events"; echo "$1/tailscaled" > "$run/exe"; }
@@ -138,12 +138,12 @@ grep -q 'previous version restored' "$run/error"
 printf 'stop\nb\nstop\na\n' | cmp - "$run/events"
 [ "$(cat "$run/exe")" = "$active/tailscaled" ]
 cmp "$run/original" "$state/current"
-manifest a | cmp - "$state/current"
+manifest a "$ts_arch" | cmp - "$state/current"
 
 # A pre-existing warning is fine. Commit the new slot and both checksums.
 cp "$active.report" "$base/b.report"
 update
 [ "$(cat "$run/exe")" = "$base/b/tailscaled" ]
 grep -Fxq upgraded "$base/b/tailscaled"
-manifest b | cmp - "$state/current"
+manifest b "$ts_arch" | cmp - "$state/current"
 [ "$(date -r "$state/current" +%s)" -gt "$installed" ]

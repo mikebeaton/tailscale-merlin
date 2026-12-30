@@ -97,7 +97,7 @@ uninstall() {
     if $restore_forwarding && owns_forwarding; then
         echo 0 > /proc/sys/net/ipv4/ip_forward || echo 'Reboot to restore normal IPv4 forwarding.'
     fi
-    rm -f "$run/forwarding" "$run/volume" "$run/storage-error" "$run/flash-min"
+    rm -f "$run/forwarding" "$run/bits" "$run/volume" "$run/storage-error" "$run/flash-min"
     apply_hooks remove
     cru d "$job"
     cru d TailscaleStatus

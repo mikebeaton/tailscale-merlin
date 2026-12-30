@@ -9,6 +9,10 @@ if [ "$#" = 0 ]; then
     sed -e 's@/dev/tty@"$t/answer"@g' -e 's@/proc/mounts@"$t/mounts"@g' flash.sh > "$t/flash.sh"
     sed -e 's@/dev/tty@"$t/answer"@g' -e 's@/proc/sys/kernel/random/uuid@"$t/token"@' migrate.sh > "$t/migrate.sh"
     sed -n '/^manifest() {/,/^space() /p' tailscale-merlin > "$t/usb.sh"
+    # Simulate a router with SquashFS/XZ and loop devices, keeping the real space checks.
+    sed -e 's/if ! grep -qw squashfs .*; then/if false; then/' \
+        -e 's/elif \[ -r \/proc\/config.gz .*; then/elif false; then/' "$t/flash.sh" > "$t/with-loops"
+    mv "$t/with-loops" "$t/flash.sh"
     echo marker > "$t/token"
     # Start a fresh shell for each service call (including its EXIT trap).
     invoke() {
@@ -28,6 +32,48 @@ if [ "$#" = 0 ]; then
     sed -n '/^ram_ready() /,/^detach() /p' "$0" >> "$t/flash.sh"
     echo 'flash /jffs jffs2 rw,relatime' > "$t/mounts"
     invoke estimate-new
+    # Each choice must satisfy the update reserve as well as the install size.
+    echo 3 > "$t/answer"
+    expect_failure install '32-bit installation not available'
+    expect_failure dual-low 'Both unavailable: Insufficient free flash'
+    if grep -Eq '^$|6 MiB must remain' "$t/output"; then exit 1; fi
+    expect_failure dual-zero '32-bit unavailable: At least 6 MiB must remain'
+    grep -Eq 'During updates +-2.5 MiB +0.0 MiB' "$t/output"
+    grep -q '64-bit unavailable: Insufficient free flash' "$t/output"
+    expect_failure dual-short 'Both unavailable: At least 6 MiB must remain'
+    echo 2 > "$t/answer"
+    expect_failure dual-tight '64-bit unavailable: At least 6 MiB must remain'
+    awk '/^$/ {blank++} /64-bit unavailable/ {if (blank!=1) exit 1} END {if (blank!=2) exit 1}' "$t/output"
+    grep -q '3. Internal flash (32-bit, recommended)' "$t/output"
+    [ ! -e "$t/state/current" ]
+    invoke dual > "$t/output"
+    if grep -Eq '^$|6 MiB must remain' "$t/output"; then exit 1; fi
+    grep -q '2. Internal flash (64-bit, recommended)' "$t/output"
+    grep -q '3. Internal flash (32-bit, uses less space)' "$t/output"
+    grep -Eq 'After installation +11.7 MiB +12.9 MiB' "$t/output"
+    grep -Eq 'During updates +7.2 MiB +9.8 MiB' "$t/output"
+    grep -qx 'a flash arm64' "$t/state/current"
+    invoke remove
+    rm "$t/state/current"
+    echo 3 > "$t/answer"
+    invoke dual-tight > "$t/output"
+    grep -qx 'a flash arm' "$t/state/current"
+    invoke start
+    expect_failure unhealthy 'Previous Tailscale version restored'
+    grep -qx 'a flash arm' "$t/state/current"
+    invoke upgrade
+    grep -qx 'b flash arm' "$t/state/current"
+    rm "$t/state/flash/cli.sqfs"
+    invoke repair-arm
+    mkdir "$t/USB drive"
+    echo y > "$t/answer"
+    invoke move > "$t/output"
+    grep -qx 'a abcd arm' "$t/state/current"
+    invoke move > "$t/output"
+    grep -qx 'a flash arm' "$t/state/current"
+    rmdir "$t/USB drive"
+    invoke remove
+    rm "$t/state/current"
     echo 0 > "$t/answer"
     expect_failure install 'Installation cancelled.'
     echo 2 > "$t/answer"
@@ -53,7 +99,7 @@ if [ "$#" = 0 ]; then
     grep -qx original "$t/state/flash/cli.sqfs"
     [ ! -e "$t/state/flash/b.sqfs" ]
     invoke upgrade
-    grep -qx 'b flash' "$t/state/current"
+    grep -qx 'b flash arm64' "$t/state/current"
     grep -qx b "$t/running"
     grep -qx upgraded "$t/state/flash/cli.sqfs"
     [ ! -e "$t/state/flash/a.sqfs" ]
@@ -89,7 +135,7 @@ if [ "$#" = 0 ]; then
     disk="$t/USB drive/.tailscale"
     [ ! -e "$disk" ]
     invoke move-low > "$t/output"
-    grep -qx 'a abcd' "$t/state/current"
+    grep -qx 'a abcd arm64' "$t/state/current"
     invoke estimate-move
     [ ! -e "$t/state/flash" ] && [ ! -e "$disk/.moving" ] || exit 1
     # Reboot before committing the move to flash: keep USB, remove the trial.
@@ -102,11 +148,11 @@ if [ "$#" = 0 ]; then
     expect_failure move 'Cancelled.'
     grep -Fq 'Move Tailscale to internal flash? [y/n]' "$t/output"
     [ ! -e "$t/state/flash" ] && [ ! -e "$t/state/moving" ] || exit 1
-    grep -qx 'a abcd' "$t/state/current"
+    grep -qx 'a abcd arm64' "$t/state/current"
     echo y > "$t/answer"
     expect_failure fail-move 'Previous Tailscale installation restored'
     [ ! -e "$t/state/flash" ]
-    grep -qx 'a abcd' "$t/state/current"
+    grep -qx 'a abcd arm64' "$t/state/current"
     grep -qx original "$disk/a/tailscale"
     invoke move > "$t/output"
     cmp "$t/old" "$t/state/current"
@@ -133,8 +179,12 @@ if [ "$#" = 0 ]; then
 fi
 
 t=$1; scenario=$2; run=$t/run; state=$t/state; self=/bin/true; addon=$t
-case $scenario in assets-arm|repair-arm) ts_arch=arm;; *) ts_arch=arm64;; esac
+native_arch=arm64
 . "$t/usb.sh"
+case $scenario in
+    assets-arm) ts_arch=arm;;
+    *) if [ -f "$state/current" ]; then read_installation; else ts_arch=$native_arch; fi;;
+esac
 . "$t/migrate.sh"
 . "$t/flash.sh"
 log() { echo "$*" >&2; }
@@ -160,8 +210,16 @@ if [ "$scenario" = assets-arm ] || [ "$scenario" = assets-arm64 ]; then
     exit 0
 fi
 ram_ready() { :; }
-flash_unavailable() { :; }
-free_kb() { if [ "$scenario" = low ] || [ "$scenario" = move-low ]; then echo 1024; else echo 46000; fi; }
+dual_arch() { case $scenario in dual*) return 0;; *) return 1;; esac; }
+free_kb() {
+    case $scenario in
+        low|move-low|dual-low) echo 1024;;
+        dual-zero) echo 35998;;
+        dual-short) echo 40000;;
+        dual-tight) echo 43000;;
+        *) echo 46000;;
+    esac
+}
 df() { echo header; echo 'flash 48128 2128 46000'; }
 download_initial() { echo original > "$1/tailscaled"; echo original > "$1/tailscale"; }
 fetch_packer() { echo tool > "$work/mksquashfs"; packer_sha=$(sha256 "$work/mksquashfs"); }
@@ -208,8 +266,8 @@ case $scenario in
         esac
         exit 0;;
 esac
-case $scenario in install|install-large) choose_storage; exit 1;; esac
-read -r slot uuid < "$state/current"
+case $scenario in install|install-large|dual*) choose_storage; exit 1;; esac
+if [ "$scenario" = repair-arm ]; then [ "$ts_arch:$packer_arch" = arm:armv7 ]; fi
 case $scenario in
     late|cleanup) finish_move defer;;
     move|move-low|fail-move)

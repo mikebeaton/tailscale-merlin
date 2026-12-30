@@ -27,6 +27,8 @@
 - **Internal flash** does not require a permanently connected USB device, but does share `/jffs` with Merlin and other add-ons. For example, on an RT-AX86U with 45 MiB free of 47 MiB, expect about **12 MiB free after installation** and **7–8 MiB during updates**.
 - **USB** leaves more free space on the internal flash, but requires a **permanently connected** USB drive. Before running the installer, connect a trusted **ext4** volume with at least **256 MiB free**. The installer creates `.tailscale` without formatting the drive. Don’t share that directory or the volume root for writing: the programs run as root. By default, Merlin automatically shares ordinary top-level folders over SMB.
 
+If the installer offers both builds for internal flash, **64-bit** is recommended when it fits. **32-bit** uses less space, especially during updates. Updates, reinstalls and storage changes keep your choice. To switch builds, [uninstall](#uninstall) and install again. You’ll need to re-register.
+
 ## Change storage
 
 You can move between USB and internal flash without re-registering. Tailscale must be online, paused or awaiting registration. If it can’t connect, pause it before migrating.

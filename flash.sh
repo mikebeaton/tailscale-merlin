@@ -3,18 +3,22 @@ images=$state/flash
 base=$run/flash
 work=$run/stage
 packer=$images/mksquashfs
-case $ts_arch in
-    arm64)
-        packer_arch=arm64
-        packer_version=v4.7.5-1
-        packer_sha=3d97489c3833a7d784d283c173c0e8a95baadd4bf49cc2d00091a840466f86b1
-        daemon_kib=18608 cli_kib=14152;;
-    arm)
-        packer_arch=armv7
-        packer_version=v4.7.5-2
-        packer_sha=a43ddf92648a2b6cd92bb3568f11affb06459a59a9e7ed79f54051465d984f85
-        daemon_kib=17332 cli_kib=14172;;
-esac
+flash_arch() {
+    ts_arch=$1
+    case $ts_arch in
+        arm64)
+            packer_arch=arm64
+            packer_version=v4.7.5-1
+            packer_sha=3d97489c3833a7d784d283c173c0e8a95baadd4bf49cc2d00091a840466f86b1
+            daemon_kib=18608 cli_kib=14152;;
+        arm)
+            packer_arch=armv7
+            packer_version=v4.7.5-2
+            packer_sha=a43ddf92648a2b6cd92bb3568f11affb06459a59a9e7ed79f54051465d984f85
+            daemon_kib=17332 cli_kib=14172;;
+    esac
+}
+flash_arch "$ts_arch"
 reserve=6144 # KiB kept free for Merlin and other add-ons, even during updates
 # SquashFS images used ~1.7% extra on JFFS2. Keep 3% for UBIFS and ext4.
 if grep -q ' /jffs jffs2 ' /proc/mounts; then overhead=2; else overhead=3; fi
@@ -44,30 +48,46 @@ flash_estimate() {
     # USB installations already have the integration scripts and state on flash.
     fixed=512 # KiB for mksquashfs
     if [ ! -f "$state/current" ]; then fixed=$((fixed + 128)); fi
-    free=$(free_kb /jffs)
+    free=${3:-$(free_kb /jffs)}
     installed=$(( $(cost $(($1 + $2))) + fixed ))
     peak=$(( $(cost $(($1 * 2))) + fixed ))
     if [ "$installed" -gt "$peak" ]; then peak=$installed; fi
 }
 show_flash_estimate() {
     total=$(df -Pk /jffs | awk 'NR==2 {print $2+0}')
-    awk -v total="$total" -v free="$free" -v used="$installed" -v peak="$peak" 'BEGIN {
+    awk -v total="$total" -v free="$free" -v used="$installed" -v peak="$peak" -v used32="${1:-}" -v peak32="${2:-}" 'BEGIN {
         printf "     Internal flash: %.1f MiB free of %.1f MiB\n", free/1024,total/1024
-        printf "     Estimated after installation: %.1f MiB free (%.1f MiB used by Tailscale)\n", (free-used)/1024,used/1024
-        printf "     Estimated during a Tailscale update: %.1f MiB free\n", (free-peak)/1024
+        if (used32) {
+            printf "     Estimated free space      64-bit      32-bit\n"
+            printf "       After installation  %6.1f MiB  %6.1f MiB\n", (free-used)/1024,(free-used32)/1024
+            printf "       During updates      %6.1f MiB  %6.1f MiB\n", (free-peak)/1024,(free-peak32)/1024
+        } else {
+            printf "     Estimated after installation: %.1f MiB free (%.1f MiB used by Tailscale)\n", (free-used)/1024,used/1024
+            printf "     Estimated during a Tailscale update: %.1f MiB free\n", (free-peak)/1024
+        }
     }'
     echo '     This space is shared with Merlin and other add-ons.'
     echo '     Future updates may need more.'
 }
+reserve_reason="At least $((reserve / 1024)) MiB must remain free during updates."
 flash_unavailable() {
     if ! grep -qw squashfs /proc/filesystems || [ ! -b /dev/loop0 ]; then
         echo 'SquashFS and loop devices required.'
     elif [ -r /proc/config.gz ] && ! zcat /proc/config.gz | grep -q '^CONFIG_SQUASHFS_XZ=y$'; then
         echo 'XZ compression not supported by the SquashFS driver.'
-    elif [ "$free" -lt $((peak + reserve)) ]; then
+    elif [ "$free" -lt "$peak" ]; then
         echo 'Insufficient free flash for installation and safe updates.'
+    elif [ "$free" -lt $((peak + reserve)) ]; then
+        echo "$reserve_reason"
     elif ! ram_ready; then
         echo 'Need 256 MiB available RAM and 200 MiB free in the RAM filesystem.'
+    fi
+}
+show_unavailable() {
+    if [ "$2" = "$reserve_reason" ]; then
+        printf '\n     %s: %s\n\n' "$1" "$2"
+    elif [ -n "$2" ]; then
+        echo "     $1: $2"
     fi
 }
 choose_storage() {
@@ -82,17 +102,41 @@ choose_storage() {
     else
         echo '  1. USB drive (unavailable: need writable ext4, 256 MiB free and no existing .tailscale directory)'
     fi
-    echo '  2. Internal flash (compressed, no USB required)'
-    flash_estimate "$daemon_kib" "$cli_kib"
-    show_flash_estimate
-    reason=$(flash_unavailable)
-    if [ -n "$reason" ]; then echo "     Unavailable: $reason"; fi
+    reason32='32-bit installation not available'
+    if dual_arch; then
+        flash_arch arm
+        flash_estimate "$daemon_kib" "$cli_kib"
+        used32=$installed peak32=$peak
+        reason32=$(flash_unavailable)
+        flash_arch arm64
+        flash_estimate "$daemon_kib" "$cli_kib" "$free"
+        reason=$(flash_unavailable)
+        label64=recommended label32='uses less space'
+        if [ -n "$reason" ]; then label64=unavailable; label32=recommended; fi
+        if [ -n "$reason32" ]; then label32=unavailable; fi
+        echo "  2. Internal flash (64-bit, $label64)"
+        echo "  3. Internal flash (32-bit, $label32)"
+        if [ "$reason" = "$reason32" ]; then
+            show_unavailable 'Both unavailable' "$reason"
+        else
+            show_unavailable '64-bit unavailable' "$reason"
+            show_unavailable '32-bit unavailable' "$reason32"
+        fi
+        show_flash_estimate "$used32" "$peak32"
+    else
+        echo '  2. Internal flash (compressed, no USB required)'
+        flash_estimate "$daemon_kib" "$cli_kib"
+        show_flash_estimate
+        reason=$(flash_unavailable)
+        show_unavailable Unavailable "$reason"
+    fi
     echo '  0. Cancel'
     printf 'Selection: '
     IFS= read -r choice </dev/tty || fail 'Run in an interactive SSH session'
     case $choice in
         1) [ -s "$run/choices" ] || fail 'No suitable USB volume';;
         2) [ -z "$reason" ] || fail "$reason"; flash_install; exit 0;;
+        3) [ -z "$reason32" ] || fail "$reason32"; flash_arch arm; flash_install; exit 0;;
         *) fail 'Installation cancelled.';;
     esac
 }
@@ -165,7 +209,7 @@ write_verified() {
     sync
 }
 flash_manifest() {
-    printf '%s flash\n%s %s %s %s %s\n' "$1" "$version" "$new_daemon" "$new_cli" "$new_dimg" "$new_cimg"
+    printf '%s flash %s\n%s %s %s %s %s\n' "$1" "$ts_arch" "$version" "$new_daemon" "$new_cli" "$new_dimg" "$new_cimg"
 }
 commit_flash() {
     flash_manifest "$1" > "$state/current.new"
@@ -242,7 +286,8 @@ rollback_flash() {
     trap - EXIT
     trap '' HUP INT TERM
     # A signal can arrive between the manifest rename and clearing this trap.
-    if [ "$(head -n 1 "$state/current")" = "$slot flash" ]; then
+    read -r committed medium arch < "$state/current"
+    if [ "$committed $medium" = "$slot flash" ]; then
         if running && [ "$(readlink "/proc/$pid/exe")" = "$base/$next/tailscaled" ]; then stop; fi
         if ! running; then start "$active"; fi
         retire "$next"

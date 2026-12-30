@@ -71,9 +71,18 @@ find_usb() {
     base=$usb/.tailscale
 }
 manifest() {
-    echo "$1 $uuid"
+    # Older USB manifests have no architecture field.
+    echo "$1 $uuid${2:+ $2}"
     # Use relative names so a different mount point does not change the manifest.
     (cd "$base" && openssl dgst -sha256 -r "$1/tailscale" "$1/tailscaled")
+}
+read_installation() {
+    read -r slot uuid saved_arch < "$state/current"
+    case $saved_arch in
+        '') ts_arch=$native_arch;; # Before architecture selection was available.
+        arm|"$native_arch") ts_arch=$saved_arch;;
+        *) fail 'Invalid or incompatible Tailscale architecture';;
+    esac
 }
 remove_slots() (
     # Never recursively delete the USB or state directories (e.g. Taildrop files).
@@ -220,7 +229,7 @@ install() {
     mkdir "$base/a"
     download_initial "$base/a"
     echo 'Saving checksums and flushing writes to USB...'
-    manifest a > "$state/current.new"
+    manifest a "$ts_arch" > "$state/current.new"
     sync
     mv "$state/current.new" "$state/current"
     trap - EXIT
@@ -244,7 +253,7 @@ update() {
     if cmp -s "$active/tailscaled" "$candidate/tailscaled" && cmp -s "$active/tailscale" "$candidate/tailscale"; then
         log 'Already up to date'; return
     fi
-    manifest "$next" > "$state/current.new"
+    manifest "$next" "$ts_arch" > "$state/current.new"
     sync
     stop
     start "$candidate"
@@ -326,18 +335,31 @@ case $1 in
     *) flock -x 9;;
 esac
 grep -Eq ' /jffs (jffs2|ubifs|ext4) rw,' /proc/mounts || fail 'JFFS not mounted'
+# A 32-bit shell running on an ARM64 kernel proves compatibility without a download.
+dual_arch() {
+    [ "$native_arch" = arm64 ] && [ "$(hexdump -s 4 -n 1 -e '1/1 "%u"' /proc/$$/exe 2>/dev/null)" = 1 ]
+}
 case $(uname -m) in
-    aarch64) ts_arch=arm64;;
-    armv7l) ts_arch=arm;;
+    aarch64) native_arch=arm64;;
+    armv7l) native_arch=arm;;
     *) fail 'ARMv7 or ARM64 required';;
 esac
 if [ "$1" = install ]; then
+    ts_arch=$native_arch
     [ ! -e "$state/current" ] || fail 'Already installed'
     . "$addon/flash.sh"
     choose_storage
     choose_usb
 else
-    read -r slot uuid < "$state/current"
+    read_installation
+    case $1 in
+        boot|start|restart|check|mount)
+            if dual_arch; then
+                if [ "$ts_arch" = arm ]; then echo 32; else echo 64; fi > "$run/bits"
+            else
+                rm -f "$run/bits"
+            fi;;
+    esac
     if [ "$1" = migrate ] || [ -f "$state/moving" ]; then . "$addon/migrate.sh"; fi
     if [ "$uuid" = flash ]; then
         case $1 in
@@ -375,10 +397,11 @@ case "$slot" in a|b) active=$base/$slot;; *) fail 'Invalid slot';; esac
 if $legacy; then
     previous=$(echo "$slot"; openssl dgst -sha256 -r "$active/tailscale" "$active/tailscaled")
     [ "$previous" = "$(cat "$state/current")" ] || fail 'USB binary checksum mismatch'
-    manifest "$slot" > "$state/current.new"
+    saved_arch=$ts_arch
+    manifest "$slot" "$saved_arch" > "$state/current.new"
     mv "$state/current.new" "$state/current"
 fi
-actual=$(manifest "$slot")
+actual=$(manifest "$slot" "$saved_arch")
 [ "$actual" = "$(cat "$state/current")" ] || fail 'USB binary checksum mismatch'
 case "$1" in
     uninstall) uninstall;;
