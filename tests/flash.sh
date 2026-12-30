@@ -12,7 +12,6 @@ if [ "$#" = 0 ]; then
     # Migration sources flash.sh again, so reapply the hardware stubs too.
     sed -n '/^ram_ready() /,/^detach() /p' "$0" >> "$t/flash.sh"
     echo marker > "$t/token"
-    echo y > "$t/answer"
     # Start a fresh shell for each service call (including its EXIT trap).
     invoke() {
         if [ -n "${ASH:-}" ]; then busybox ash "$0" "$t" "$1"; else /bin/sh "$0" "$t" "$1"; fi
@@ -25,7 +24,16 @@ if [ "$#" = 0 ]; then
     invoke estimate-ubifs
     echo 'flash /jffs jffs2 rw,relatime' > "$t/mounts"
     invoke estimate-new
+    echo 0 > "$t/answer"
+    expect_failure install 'Installation cancelled.'
+    echo 2 > "$t/answer"
+    expect_failure install-large 'Insufficient space for safe updates'
+    [ ! -e "$t/state/flash" ] && [ ! -e "$t/state/current" ] || exit 1
     invoke install > "$t/output"
+    [ "$(grep -c 'Estimated after installation:' "$t/output")" -eq 1 ]
+    awk '/This space is shared/ {warned=1} /Selection:/ {seen=warned} END {exit !seen}' "$t/output"
+    if grep -Fq '[y/n]' "$t/output"; then exit 1; fi
+    echo y > "$t/answer"
     cp "$t/state/current" "$t/initial"
     invoke start
     invoke restart
@@ -67,6 +75,11 @@ if [ "$#" = 0 ]; then
     echo identity > "$t/state/tailscaled.state"
     touch -t 202301010000 "$t/state/current"
     cp -p "$t/state/current" "$t/old"
+    echo n > "$t/answer"
+    expect_failure move 'Cancelled.'
+    grep -Fq "Move Tailscale from internal flash to $t/USB drive? [y/n]" "$t/output"
+    cmp "$t/old" "$t/state/current"
+    echo y > "$t/answer"
     expect_failure fail-move 'Previous Tailscale installation restored'
     cmp "$t/old" "$t/state/current"
     disk="$t/USB drive/.tailscale"
@@ -81,6 +94,12 @@ if [ "$#" = 0 ]; then
     invoke cleanup
     [ ! -e "$disk/.moving" ] && [ ! -e "$t/state/flash" ] || exit 1
     grep -qx original "$disk/a/tailscaled"
+    echo n > "$t/answer"
+    expect_failure move 'Cancelled.'
+    grep -Fq 'Move Tailscale to internal flash? [y/n]' "$t/output"
+    [ ! -e "$t/state/flash" ] && [ ! -e "$t/state/moving" ] || exit 1
+    grep -qx 'a abcd' "$t/state/current"
+    echo y > "$t/answer"
     expect_failure fail-move 'Previous Tailscale installation restored'
     [ ! -e "$t/state/flash" ]
     grep -qx 'a abcd' "$t/state/current"
@@ -116,6 +135,7 @@ t=$1; scenario=$2; run=$t/run; state=$t/state; self=/bin/true; addon=$t
 log() { echo "$*" >&2; }
 fail() { log "$*"; exit 1; }
 sync() { :; }
+usb_list() { :; }
 choose_usb() { uuid=abcd; }
 find_usb() { usb="$t/USB drive"; base=$usb/.tailscale; [ "$scenario:$uuid" != late:abcd ] && [ "$uuid" = abcd ]; }
 space() { :; }
@@ -132,6 +152,7 @@ make_images() {
     new_dimg=$(sha256 "$work/tailscaled"); new_daemon=$new_dimg
     new_cimg=$(sha256 "$work/tailscale"); new_cli=$new_cimg
     dsize=1; csize=1
+    if [ "$scenario" = install-large ]; then dsize=20000; fi
 }
 attach() {
     verified "$1" "$3" && verified "$1" "$5" || return 1
@@ -166,7 +187,7 @@ case $scenario in
         esac
         exit 0;;
 esac
-if [ "$scenario" = install ]; then flash_install; exit 0; fi
+case $scenario in install|install-large) choose_storage; exit 1;; esac
 read -r slot uuid < "$state/current"
 case $scenario in
     late|cleanup) finish_move defer;;

@@ -58,6 +58,11 @@ abort_move() {
     finish_move
     clear_stage
 }
+confirm_move() {
+    printf '%s [y/n] ' "$1"
+    IFS= read -r answer </dev/tty || fail 'No answer'
+    case $answer in y|Y|yes|Yes|YES) ;; *) fail 'Cancelled.';; esac
+}
 move_to_flash() {
     . "$addon/flash.sh"
     [ ! -e "$images" ] && [ ! -L "$images" ] || fail "Check existing files in $images"
@@ -69,7 +74,9 @@ move_to_flash() {
     # Check the RAM copies against the trusted manifest before running either.
     verified "$work/tailscale" "$(sed -n '2s/ .*//p' "$state/current")" &&
         verified "$work/tailscaled" "$(sed -n '3s/ .*//p' "$state/current")" || fail 'USB binaries changed during copy'
-    prepare_flash 'Move Tailscale to internal flash?'
+    prepare_flash
+    show_flash_estimate
+    confirm_move 'Move Tailscale to internal flash?'
     begin_move
     mark_usb "$source"
     mkdir "$images"
@@ -84,9 +91,7 @@ move_to_usb() {
     choose_usb
     find_usb || fail 'Selected USB drive is unavailable'
     space
-    printf 'Move Tailscale from internal flash to %s? [y/n] ' "$usb"
-    IFS= read -r answer </dev/tty || fail 'No answer'
-    case $answer in y|Y|yes|Yes|YES) ;; *) fail 'Cancelled.';; esac
+    confirm_move "Move Tailscale from internal flash to $usb?"
     begin_move
     mkdir "$base"
     mark_usb "$base"

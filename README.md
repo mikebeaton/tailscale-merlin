@@ -20,7 +20,7 @@
    curl -fsSL https://github.com/mikebeaton/tailscale-merlin/releases/latest/download/install.sh | /bin/sh
    ```
 
-3. Choose **USB drive** and select a volume, or choose **Internal flash** and wait for compression before confirming. Once installation finishes, you can close SSH. Rerunning the installer keeps your existing storage choice. To move an existing installation, see [Change storage](#change-storage).
+3. Choose **USB drive** and select a volume, or choose **Internal flash**. Once installation finishes, you can close SSH. Rerunning the installer keeps your existing storage choice. To move an existing installation, see [Change storage](#change-storage).
 
 **Choosing where to run Tailscale**:
 
@@ -96,7 +96,9 @@ If power fails during an update, the router can start the last committed daemon 
 
 ## Uninstall
 
-If you installed on USB, leave that drive connected. SSH into the router from the LAN, **not through Tailscale**, and run:
+If you installed on USB, leave that drive connected.
+
+SSH into the router from the LAN, **not through Tailscale**, and run:
 
 ```sh
 /jffs/scripts/tailscale-merlin uninstall

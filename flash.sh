@@ -34,16 +34,20 @@ flash_estimate() {
     # USB installations already have the integration scripts and state on flash.
     fixed=512 # KiB for mksquashfs
     if [ ! -f "$state/current" ]; then fixed=$((fixed + 128)); fi
-    total=$(df -Pk /jffs | awk 'NR==2 {print $2+0}')
     free=$(free_kb /jffs)
     installed=$(( $(cost $(($1 + $2))) + fixed ))
     peak=$(( $(cost $(($1 * 2))) + fixed ))
     if [ "$installed" -gt "$peak" ]; then peak=$installed; fi
+}
+show_flash_estimate() {
+    total=$(df -Pk /jffs | awk 'NR==2 {print $2+0}')
     awk -v total="$total" -v free="$free" -v used="$installed" -v peak="$peak" 'BEGIN {
         printf "     Internal flash: %.1f MiB free of %.1f MiB\n", free/1024,total/1024
         printf "     Estimated after installation: %.1f MiB free (%.1f MiB used by Tailscale)\n", (free-used)/1024,used/1024
         printf "     Estimated during a Tailscale update: %.1f MiB free\n", (free-peak)/1024
     }'
+    echo '     This space is shared with Merlin and other add-ons.'
+    echo '     Future updates may need more.'
 }
 flash_unavailable() {
     if ! grep -qw squashfs /proc/filesystems || [ ! -b /dev/loop0 ]; then
@@ -70,6 +74,7 @@ choose_storage() {
     fi
     echo '  2. Internal flash (compressed, no USB required)'
     flash_estimate 18608 14152
+    show_flash_estimate
     reason=$(flash_unavailable)
     if [ -n "$reason" ]; then echo "     Unavailable: $reason"; fi
     echo '  0. Cancel'
@@ -170,10 +175,6 @@ prepare_flash() {
     make_images
     flash_estimate "$dsize" "$csize"
     [ "$free" -ge $((peak + reserve)) ] || fail 'Insufficient space for safe updates'
-    echo 'This space is shared with Merlin and other add-ons. Future updates may need more.'
-    printf '%s [y/n] ' "$1"
-    IFS= read -r answer </dev/tty || fail 'No answer'
-    case $answer in y|Y|yes|Yes|YES) ;; *) fail 'Cancelled.';; esac
 }
 write_images() {
     echo 'Saving and verifying compressed programs on internal flash...'
@@ -184,7 +185,7 @@ write_images() {
 flash_install() {
     prepare_stage
     download_initial "$work"
-    prepare_flash 'Install on internal flash?'
+    prepare_flash
     mkdir -p "$state"
     [ ! -L "$images" ] || fail 'Unexpected flash directory link'
     mkdir "$images"
