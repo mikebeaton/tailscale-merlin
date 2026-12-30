@@ -16,7 +16,9 @@ case ${0##*/} in
     # Merlin also ships /usr/sbin/sh (memaccess), which can return success.
     sh) echo "$*" >> "$ROOT/wrong-shell";;
     uname) echo aarch64;;
-    nvram) case $2 in jffs2_scripts) echo 1;; rc_support) echo am_addons;; sw_mode) echo "${MODE:-3}";; wlc_psta) echo "${PSTA:-1}";; *) echo 0;; esac;;
+    nvram)
+        if [ "$2" = "${FAIL_KEY:-}" ]; then echo am_addons; exit 1; fi
+        case $2 in jffs2_scripts) echo 1;; rc_support) echo am_addons;; sw_mode) echo "${MODE:-3}";; wlc_psta) echo "${PSTA:-1}";; *) echo 0;; esac;;
     blkid) echo "dev: UUID=\"${USB_ID:-abcd}\"";;
     pidof) exit 1;;
     mount) ln -f "$3" "$4" && echo "tmpfs $4 tmpfs rw" >> "$ROOT/proc/mounts";;
@@ -32,7 +34,8 @@ export ROOT=$root
 for cmd in sh uname nvram blkid pidof mount umount curl cru flock logger ip; do ln -s mock "$root/bin/$cmd"; done
 # Relocate absolute paths, mock volume detection and stub start().
 # Never run a daemon, change a real mount, or issue network requests.
-sed -e "s@/tmp/@$root/tmp/@g" \
+# The router shell supports read -t; Ubuntu's /bin/sh does not.
+sed -e 's|^#!/bin/sh$|#!/bin/bash|' -e "s@/tmp/@$root/tmp/@g" \
     -e "s@/jffs/@$root/jffs/@g" -e "s@/var/run/@$root/var/run/@g" \
     -e "s@/www/@$root/www/@g" -e "s@/proc/@$root/proc/@g" -e "s@/dev/tty@$root/dev/tty@g" \
     -e "s@^export PATH=@export PATH=$root/bin:@" \
@@ -51,7 +54,11 @@ seed() {
     echo private > "$state/tailscaled.state"
 }
 seed
-install_test() { PATH="$root/bin:$PATH" /bin/sh "$root/install" > "$root/output"; }
+install_test() { PATH="$root/bin:$PATH" /bin/bash "$root/install" > "$root/output"; }
+# Even plausible output from a failed read must not pass preflight.
+if (export FAIL_KEY=rc_support; install_test) 2> "$root/err"; then exit 1; fi
+grep -q 'NVRAM read failed: rc_support' "$root/err"
+[ ! -e "$service" ] && [ ! -e "$addon" ] || exit 1
 # Existing add-on, including an early exit, plus old installer symlinks.
 printf '#!/bin/sh\nexit 0\n' > "$scripts/post-mount"
 chmod 750 "$scripts/post-mount"

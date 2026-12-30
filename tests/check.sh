@@ -1,10 +1,11 @@
 #!/bin/sh
 # Run in the repository root. Never touch a real service, router or account.
 set -eu
-for file in bundle.sh install.sh tailscale-merlin flash.sh migrate.sh hooks.sh uninstall.sh ui/ui.sh; do sh -n "$file"; done
+for file in bundle.sh install.sh tailscale-merlin flash.sh migrate.sh hooks.sh nvram.sh uninstall.sh ui/ui.sh; do sh -n "$file"; done
 ./bundle.sh | cmp - install.sh
 sed -n '/^<script>$/,/^<\/script>$/p' ui/Tailscale_Merlin.asp | sed '1d;$d' | node --check
 node tests/register.js
+bash tests/nvram.sh
 
 # A truncated download must not start installing, even between complete commands.
 # Check the syntax only: never run the real installer on the build host.
@@ -16,7 +17,7 @@ trap 'rm -rf "$t"' EXIT
 mkdir -p "$t/payload/ui"
 sed -n '/^cat > tailscale-merlin /,/^# Check for conflicts/p' install.sh > "$t/extract"
 (cd "$t/payload" && sh "$t/extract")
-for file in tailscale-merlin flash.sh migrate.sh hooks.sh uninstall.sh ui/ui.sh; do cmp "$file" "$t/payload/$file"; done
+for file in tailscale-merlin flash.sh migrate.sh hooks.sh nvram.sh uninstall.sh ui/ui.sh; do cmp "$file" "$t/payload/$file"; done
 page=ui/Tailscale_Merlin.asp
 version=${RELEASE_TAG:-}
 if [ -z "$version" ]; then
@@ -60,9 +61,12 @@ sed -e 's@/jffs/scripts/tailscale-merlin@$T/bin/service@g' \
     -e 's@/var/run/tailscale-merlin@$T/run@g' -e 's@/www/user@$T/web@g' \
     -e 's@/jffs/tailscale/@$T/@g' -e 's@/proc/sys/net/ipv4/ip_forward@$T/ipv4@g' \
     -e 's@/proc/sys/net/ipv6/conf/@$T/conf/@g' \
+    -e 's|^dir=/jffs/addons/tailscale-merlin$|dir=.|' \
     -e '/^case ${1:-} in/,$d' ui/ui.sh > "$t/test"
 cat >> "$t/test" <<'MOCK'
-nvram() { case $2 in sw_mode) echo "${MODE:-3}";; wlc_psta) echo "${PSTA:-1}";; lan_ifname) echo br0;; wan0_ifname) echo eth0;; sr_enable_x) echo 1;; sr_rulelist) echo "${RULES:-}";; esac; }
+nvram() {
+    if [ "$2" = "${FAIL_KEY:-}" ]; then echo 1; return 1; fi
+    case $2 in sw_mode) echo "${MODE:-3}";; wlc_psta) echo "${PSTA:-1}";; lan_ifname) echo br0;; wan0_ifname) echo eth0;; sr_enable_x) echo 1;; sr_rulelist) echo "${RULES:-}";; esac; }
 logger() { :; }
 echo 0 > "$T/ipv4"
 ip() {
@@ -129,7 +133,25 @@ grep -Fxq 'login' "$T/calls"
 if (setup n2); then exit 1; fi
 [ "$(wc -l < "$T/calls")" -eq 2 ]
 echo '192.168.4.0/23 dev br0 proto kernel scope link src 192.168.4.22' > "$T/net"
-choice_key() { route_key "$(subnet_choices "$(advertised_routes)")"; }
+choice_key() { read_mode; route_key "$(subnet_choices "$(advertised_routes)" "$(detected_subnets)")"; }
+# A failed NVRAM read is not an empty network configuration.
+cp "$web/tailscale-merlin.asp" "$T/before"
+for key in sw_mode wlc_psta lan_ifname sr_enable_x sr_rulelist; do
+    if (FAIL_KEY=$key; status) 2> "$T/err"; then exit 1; fi
+    grep -Fq "NVRAM read failed: $key" "$T/err"
+    cmp "$T/before" "$web/tailscale-merlin.asp"
+done
+if (FAIL_KEY=lan_ifname; route 1) 2> "$T/err"; then exit 1; fi
+grep -Fq 'NVRAM read failed: lan_ifname' "$T/err"
+[ "$(wc -l < "$T/calls")" -eq 2 ]
+# Mode 3 alone is not sufficient evidence to turn forwarding off.
+touch "$T/run/forwarding"
+echo 1 > "$T/ipv4"
+(run=$T/run; FAIL_KEY=wlc_psta; release_forwarding) 2> "$T/err"
+grep -Fq 'NVRAM read failed: wlc_psta' "$T/err"
+[ -f "$T/run/forwarding" ] && [ "$(cat "$T/ipv4")" = 1 ] || exit 1
+rm "$T/run/forwarding"
+echo 0 > "$T/ipv4"
 route "k_$(choice_key)_1"
 grep -Fxq 'cli set --advertise-routes=192.168.4.0/23' "$T/calls"
 echo '{"AdvertiseRoutes":["192.168.4.0/23","10.1.0.0/16","::/0","0.0.0.0/0"]}' > "$T/prefs"
@@ -425,7 +447,7 @@ rm "$T/no-login"
 [ ! -e "$web/tailscale-register.asp" ]
 [ "$(cat "$T/ipv4")" = 1 ]
 MOCK
-sh "$t/test"
+bash "$t/test"
 
 # Drive selection: mimic Merlin's mount table and terminal input. Only eligible
 # volumes get numbers; a new label or device number must not break startup.
@@ -487,7 +509,7 @@ cat >> "$t/menu-test" <<'MOCK'
 dir=ui
 web=$T/web
 menu=$T/menu
-nvram() { echo am_addons; }
+nvram_get() { echo am_addons; }
 flock() { :; }
 cru() { :; }
 mount() { ln -f "$3" "$menu"; echo "tmpfs $menu tmpfs rw" > "$T/menu-mounts"; }

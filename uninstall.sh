@@ -2,9 +2,12 @@
 # Run through the service so removal uses the same storage and PID checks.
 if [ "${0##*/}" = uninstall.sh ]; then exec /jffs/scripts/tailscale-merlin uninstall; fi
 
+. "$addon/nvram.sh"
+
 owns_forwarding() {
-    case $(nvram get sw_mode):$(nvram get wlc_psta) in
-        3:0|3:1) [ -f "$run/forwarding" ] && [ "$(cat /proc/sys/net/ipv4/ip_forward)" = 1 ];;
+    [ -f "$run/forwarding" ] && read_mode || return 1
+    case $sw_mode:$wlc_psta in
+        3:0|3:1) [ "$(cat /proc/sys/net/ipv4/ip_forward)" = 1 ];;
         *) return 1;;
     esac
 }
@@ -108,7 +111,7 @@ uninstall() {
     clean_state
     rm -f "$state/current" "$state/current.new" "$state/moving.new" "$state/last-check" "$state/forward-lan" "$state/tailscaled.state" \
         "$state/derpmap.cached.json" "$state/tailscaled.log.conf" "$state/tailscaled.log1.txt" "$state/tailscaled.log2.txt"
-    rm -f "$addon/Tailscale_Merlin.asp" "$addon/ui.sh" "$addon/hooks.sh" "$addon/flash.sh" "$addon/migrate.sh" "$addon/uninstall.sh" "$service"
+    rm -f "$addon/Tailscale_Merlin.asp" "$addon/ui.sh" "$addon/nvram.sh" "$addon/hooks.sh" "$addon/flash.sh" "$addon/migrate.sh" "$addon/uninstall.sh" "$service"
     for dir in "$base" "$state" "$addon"; do
         rmdir "$dir" 2>/dev/null || echo "Left remaining files in $dir for you to review."
     done

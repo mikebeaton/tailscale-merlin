@@ -30,7 +30,7 @@ trap 'rm -rf "$tmp"' EXIT
 cd "$tmp"
 mkdir ui
 HEADER
-for file in tailscale-merlin flash.sh migrate.sh hooks.sh uninstall.sh ui/ui.sh ui/Tailscale_Merlin.asp; do
+for file in tailscale-merlin flash.sh migrate.sh hooks.sh nvram.sh uninstall.sh ui/ui.sh ui/Tailscale_Merlin.asp; do
     echo "cat > $file <<'END_MERLIN_FILE'"
     if [ "$file" = ui/Tailscale_Merlin.asp ]; then
         sed "s|<!--build-version-->| $version|" "$file"
@@ -46,11 +46,14 @@ scripts=/jffs/scripts
 service=$scripts/tailscale-merlin
 addon=/jffs/addons/tailscale-merlin
 . ./hooks.sh
+. ./nvram.sh
 fail() { echo "$*" >&2; exit 1; }
 [ "$(uname -m)" = aarch64 ] || fail 'ARM64 required'
-[ "$(nvram get jffs2_scripts)" = 1 ] || fail 'Enable JFFS custom scripts first'
+scripts_enabled=$(nvram_get jffs2_scripts) || exit 1
+[ "$scripts_enabled" = 1 ] || fail 'Enable JFFS custom scripts first'
 grep -Eq ' /jffs (jffs2|ubifs) rw,' /proc/mounts || fail 'JFFS not writable'
-nvram get rc_support | grep -qw am_addons || fail 'Merlin add-on pages not supported'
+support=$(nvram_get rc_support) || exit 1
+printf '%s\n' "$support" | grep -qw am_addons || fail 'Merlin add-on pages not supported'
 exec 6>/tmp/tailscale-merlin-install.lock
 flock -n 6 || fail 'Another install or uninstall is running'
 prepare_hooks
@@ -93,6 +96,7 @@ put() {
 echo 'Installing the service scripts and Merlin menu...'
 mkdir -p "$scripts"
 mkdir -p "$addon"
+put nvram.sh "$addon/nvram.sh" 600
 put flash.sh "$addon/flash.sh" 600
 put migrate.sh "$addon/migrate.sh" 600
 put tailscale-merlin "$service" 700

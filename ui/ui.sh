@@ -4,6 +4,7 @@ set -eu
 umask 022
 export PATH=/bin:/sbin:/usr/bin:/usr/sbin
 dir=/jffs/addons/tailscale-merlin
+. "$dir/nvram.sh"
 web=/www/user
 menu=/www/require/modules/menuTree.js
 page=Tailscale_Merlin.asp
@@ -50,7 +51,8 @@ remove_menu() {
 }
 
 register() {
-    nvram get rc_support | grep -qw am_addons || exit 1
+    support=$(nvram_get rc_support) || exit 1
+    printf '%s\n' "$support" | grep -qw am_addons || exit 1
     exec 8>/tmp/addonwebui.lock
     flock -x 8
     if [ -e "$web/$page" ] || [ -L "$web/$page" ]; then
@@ -99,19 +101,20 @@ api() {
     curl -qfs --max-time 2 --unix-socket /var/run/tailscale/tailscaled.sock \
         "http://local-tailscaled.sock/localapi/v0/$1" || echo '{}'
 }
-media_bridge() {
-    [ "$(nvram get sw_mode)" = 3 ] && [ "$(nvram get wlc_psta)" = 1 ]
-}
 # Only offer main-table networks on Merlin's LAN and WAN interfaces. Static
 # routes must also match an enabled Merlin rule (destination, mask and gateway).
 detected_subnets() {
     wan= rules=
-    if [ "$(nvram get sw_mode)" = 1 ]; then
-        wan="$(nvram get wan0_ifname) $(nvram get wan1_ifname)"
+    lan=$(nvram_get lan_ifname) || return 1
+    if [ "$sw_mode" = 1 ]; then
+        wan0=$(nvram_get wan0_ifname) || return 1
+        wan1=$(nvram_get wan1_ifname) || return 1
+        wan="$wan0 $wan1"
     fi
-    if [ "$(nvram get sr_enable_x)" = 1 ]; then rules=$(nvram get sr_rulelist); fi
+    static_enabled=$(nvram_get sr_enable_x) || return 1
+    if [ "$static_enabled" = 1 ]; then rules=$(nvram_get sr_rulelist) || return 1; fi
     { ip -4 route show table main; ip -6 route show table main 2>/dev/null || :; } |
-    awk -v lan="$(nvram get lan_ifname)" -v wan="$wan" -v rules="$rules" '
+    awk -v lan="$lan" -v wan="$wan" -v rules="$rules" '
         BEGIN {
             n=split(wan, names, " ")
             for (i=1; i<=n; i++) iface[names[i]]="WAN"
@@ -150,7 +153,7 @@ detected_subnets() {
 # Include previously advertised networks even if we cannot detect them now.
 # The CLI manages both default routes separately through --advertise-exit-node.
 subnet_choices() {
-    detected_subnets | jq -Rsc --argjson routes "$1" '
+    printf '%s' "$2" | jq -Rsc --argjson routes "$1" '
         [split("\n")[] | select(length>0) | split(" ") | {kind:.[0], cidr:.[1]}] +
         [$routes[] | select(. != "0.0.0.0/0" and . != "::/0") | {kind:"", cidr:.}] |
         def order: .kind as $k | ["LAN","WAN","Static",""] | index($k);
@@ -212,9 +215,11 @@ storage_status() {
     fi
 }
 status() {
+    read_mode || return 1
+    detected=$(detected_subnets) || return 1
     prefs=$(route_prefs) || prefs='{"routes":[],"acceptRoutes":null}'
     routes=$(printf '%s' "$prefs" | jq -c '.routes')
-    choices=$(subnet_choices "$routes")
+    choices=$(subnet_choices "$routes" "$detected") || return 1
     # Table 52 precedes the main table. A peer can become primary after Apply,
     # so check installed tunnel routes even when no changes are pending.
     tunnel_routes=$({ ip -4 route show table 52 dev tailscale0 2>/dev/null || :
@@ -223,7 +228,7 @@ status() {
     v4=$(cat /proc/sys/net/ipv4/ip_forward 2>/dev/null || :)
     v6=$(cat /proc/sys/net/ipv6/conf/all/forwarding 2>/dev/null || :)
     bridge=false
-    media_bridge && bridge=true
+    [ "$sw_mode:$wlc_psta" = 3:1 ] && bridge=true
     # LocalAPI can assign an IPv6 address even when Linux skips installing it.
     if [ "$(cat /proc/sys/net/ipv6/conf/tailscale0/disable_ipv6 2>/dev/null || :)" = 1 ]; then
         # The global switch alone doesn't rule out per-interface overrides.
@@ -313,7 +318,8 @@ forward() {
 release_forwarding() {
     rm -f /jffs/tailscale/forward-lan
     [ -f "$run/forwarding" ] || return 0
-    case $(nvram get sw_mode):$(nvram get wlc_psta) in
+    read_mode || return 0
+    case $sw_mode:$wlc_psta in
         3:0|3:1)
             # A remaining IPv4 exit-node route also needs forwarding.
             routes=$(advertised_routes) || return 0
@@ -354,9 +360,11 @@ route() {
     reviewed=
     case $request in y*_*) reviewed=${request%%_*}; request=${request#*_};; esac
     accept=${request%%_*}
+    read_mode || exit 1
+    detected=$(detected_subnets) || exit 1
     prefs=$(route_prefs) || exit 1
     routes=$(printf '%s' "$prefs" | jq -ce '.routes') || exit 1
-    choices=$(subnet_choices "$routes") || exit 1
+    choices=$(subnet_choices "$routes" "$detected") || exit 1
     bits=
     action=$1
     set --
