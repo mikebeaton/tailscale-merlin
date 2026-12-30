@@ -69,7 +69,20 @@ if install_test 2> "$root/err"; then exit 1; fi
 grep -q 'Unrecognised hook link' "$root/err"
 [ -L "$scripts/services-start" ] && cmp "$scripts/post-mount" "$root/before" || exit 1
 rm "$scripts/unmount"
+# The same /jffs check applies before storage selection and at service startup.
+for mount in 'ext4 ro' 'tmpfs rw'; do
+    echo "/dev/mmcblk0p3 /jffs $mount,relatime" > "$root/proc/mounts"
+    if install_test 2> "$root/err"; then exit 1; fi
+    grep -q 'JFFS not writable' "$root/err"
+done
+echo '/dev/mmcblk0p3 /jffs ext4 rw,relatime' > "$root/proc/mounts"
 install_test
+sed 's/ext4 rw/ext4 ro/' "$root/proc/mounts" > "$root/readonly"
+mv "$root/readonly" "$root/proc/mounts"
+if "$service" check 2> "$root/err"; then exit 1; fi
+grep -q 'JFFS not mounted' "$root/err"
+sed 's/ext4 ro/ubifs rw/' "$root/proc/mounts" > "$root/writable"
+mv "$root/writable" "$root/proc/mounts"
 # An older release's links can cause third-party lines to land in the service.
 mv "$scripts/services-start" "$root/start"
 ln -s tailscale-merlin "$scripts/services-start"

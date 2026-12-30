@@ -322,7 +322,7 @@ case $1 in
     restart|update) flock -n 9 || fail 'Service busy';;
     *) flock -x 9;;
 esac
-grep -Eq ' /jffs (jffs2|ubifs) rw,' /proc/mounts || fail 'JFFS not mounted'
+grep -Eq ' /jffs (jffs2|ubifs|ext4) rw,' /proc/mounts || fail 'JFFS not mounted'
 if [ "$1" = install ]; then
     [ "$(uname -m)" = aarch64 ] || fail 'ARM64 required'
     [ ! -e "$state/current" ] || fail 'Already installed'

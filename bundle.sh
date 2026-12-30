@@ -54,7 +54,7 @@ fail() { echo "$*" >&2; exit 1; }
 [ "$(uname -m)" = aarch64 ] || fail 'ARM64 required'
 scripts_enabled=$(nvram_get jffs2_scripts) || exit 1
 [ "$scripts_enabled" = 1 ] || fail 'Enable JFFS custom scripts first'
-grep -Eq ' /jffs (jffs2|ubifs) rw,' /proc/mounts || fail 'JFFS not writable'
+grep -Eq ' /jffs (jffs2|ubifs|ext4) rw,' /proc/mounts || fail 'JFFS not writable'
 support=$(nvram_get rc_support) || exit 1
 printf '%s\n' "$support" | grep -qw am_addons || fail 'Merlin add-on pages not supported'
 exec 6>/tmp/tailscale-merlin-install.lock

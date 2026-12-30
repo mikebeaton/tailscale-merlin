@@ -6,7 +6,7 @@ packer=$images/mksquashfs
 packer_version=v4.7.5-1
 packer_sha=3d97489c3833a7d784d283c173c0e8a95baadd4bf49cc2d00091a840466f86b1
 reserve=6144 # KiB kept free for Merlin and other add-ons, even during updates
-# SquashFS images used ~1.7% extra on JFFS2. Keep 3% for unmeasured UBIFS.
+# SquashFS images used ~1.7% extra on JFFS2. Keep 3% for UBIFS and ext4.
 if grep -q ' /jffs jffs2 ' /proc/mounts; then overhead=2; else overhead=3; fi
 
 sha256() {

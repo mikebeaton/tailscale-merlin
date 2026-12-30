@@ -22,6 +22,8 @@ if [ "$#" = 0 ]; then
     }
     echo 'flash /jffs ubifs rw,relatime' > "$t/mounts"
     invoke estimate-ubifs
+    echo '/dev/mmcblk0p3 /jffs ext4 rw,relatime' > "$t/mounts"
+    invoke estimate-ext4
     echo 'flash /jffs jffs2 rw,relatime' > "$t/mounts"
     invoke estimate-new
     echo 0 > "$t/answer"
@@ -181,7 +183,7 @@ case $scenario in
         # 1000 + 500 KiB installed; two 1000 KiB daemons during the update.
         flash_estimate 1000 500 >/dev/null
         case $scenario in
-            estimate-ubifs) [ "$installed:$peak" = 2185:2700 ];;
+            estimate-ubifs|estimate-ext4) [ "$installed:$peak" = 2185:2700 ];;
             estimate-new)   [ "$installed:$peak" = 2170:2680 ];;
             estimate-move)  [ "$installed:$peak" = 2042:2552 ];;
         esac
