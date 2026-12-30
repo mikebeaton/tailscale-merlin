@@ -193,6 +193,8 @@ touch "$base/unrelated" "$state/last-check" "$state/received" "$web/user1.asp"
 echo '// other add-on' >> "$menu"
 { cat "$root/stock"; echo '// other add-on'; } > "$root/expected"
 profile=$state/profile-data/a19e
+mkdir -p "$profile/netmap-cache" "$state/profile-data/b123/netmap-cache"
+touch "$state/profile-data/b123/netmap-cache/unrelated"
 mkdir -p "$profile/favorites" "$profile/service-client-prefs" "$state/dns-cache" "$state/files/empty" "$state/files/inbox"
 touch "$profile/favorites/6661766f7269746573" "$profile/service-client-prefs/736572766963652d636c69656e742d7072656673"
 touch "$state/dns-cache/dns-controlplane.tailscale.com.json" "$state/files/inbox/photo"
@@ -216,7 +218,7 @@ for f in "$profile" "$state/dns-cache" "$state/files/empty" "$run/forwarding" "$
          "$scripts/services-stop" "$scripts/service-event-end"; do
     [ ! -e "$f" ] && [ ! -L "$f" ] || exit 1
 done
-for f in "$state/files/inbox/photo" "$root/favorites/6661766f7269746573" "$base/unrelated" "$state/received" "$web/user1.asp"; do [ -f "$f" ]; done
+for f in "$state/profile-data/b123/netmap-cache/unrelated" "$state/files/inbox/photo" "$root/favorites/6661766f7269746573" "$base/unrelated" "$state/received" "$web/user1.asp"; do [ -f "$f" ]; done
 cmp "$root/before" "$scripts/post-mount"
 [ "$(ls -ld "$scripts/post-mount" | cut -c1-10)" = '-rwxr-x---' ]
 sed '/tailscale-merlin/d' "$root/after" | cmp - "$scripts/unmount"

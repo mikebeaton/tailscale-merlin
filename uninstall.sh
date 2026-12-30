@@ -62,6 +62,7 @@ clean_state() {
                 rm -f "$profile/$key"
                 rmdir "$folder" 2>/dev/null || :
             done
+            rmdir "$profile/netmap-cache" 2>/dev/null || :
             rmdir "$profile" 2>/dev/null || :
         done
         rmdir "$state/profile-data" 2>/dev/null || :
