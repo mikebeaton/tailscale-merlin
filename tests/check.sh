@@ -27,6 +27,7 @@ if [ -z "$version" ]; then
     fi
 fi
 grep -Fq "tailscale-merlin</a> $version</div>" "$t/payload/$page"
+grep -Fq '<iframe name="hidden_frame" id="hidden_frame"' "$t/payload/$page"
 sed "s|<!--build-version-->| $version|" "$page" | cmp - "$t/payload/$page"
 
 # Exercise the actual setup and snapshot functions with synthetic LocalAPI replies.

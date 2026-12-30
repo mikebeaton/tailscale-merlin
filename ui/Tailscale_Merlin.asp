@@ -582,6 +582,8 @@ function refreshTailscaleStatus(snapshot) {
     </div>
 </dialog>
 <div id="TopBanner"></div><div id="Loading" class="popup_bg"></div>
+<!-- Required by Merlin's shared banner actions, including USB eject. -->
+<iframe name="hidden_frame" id="hidden_frame" width="0" height="0" frameborder="0"></iframe>
 <form name="form">
 <input type="hidden" name="current_page"><input type="hidden" name="next_page">
 <input type="hidden" name="preferred_lang" id="preferred_lang" value="<% nvram_get("preferred_lang"); %>">
