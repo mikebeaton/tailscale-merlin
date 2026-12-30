@@ -19,7 +19,7 @@
 #ts-status {font-weight:bold}
 #ts-status::before {content:""; display:inline-block; width:9px; height:9px; border-radius:50%; background:currentColor; margin-right:7px}
 #ts-status.online {color:#a6f2c0}
-#ts-routes, #ts-version {color:inherit}
+#ts td span {color:inherit}
 #ts .update-time {color:#e0e6e9; white-space:nowrap}
 #ts .warning {color:#ffdb8a; font-weight:bold}
 #ts .route-actions {display:flex; align-items:center; justify-content:space-between; gap:12px; margin:14px 5px 0}
@@ -29,7 +29,6 @@
 #ts .links {margin:0; padding-left:20px; list-style:disc; line-height:2.2}
 #ts .links a {margin-right:5px; font:inherit; font-weight:bolder; color:#fff; text-decoration:underline}
 #ts [hidden] {display:none !important}
-#ts #ts-health-empty {color:#fff}
 #ts #ts-warnings {cursor:pointer; color:#ffdb8a; font-weight:bold; width:fit-content}
 #ts #ts-register, #ts #ts-pause, #ts #ts-unregister {margin-left:12px; min-width:100px}
 #ts #ts-details {margin:6px 0 0; line-height:1.4; white-space:pre-line; overflow-wrap:anywhere}
