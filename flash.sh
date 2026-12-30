@@ -68,7 +68,7 @@ choose_storage() {
     usb_list > "$run/choices"
     echo 'Choose where to install Tailscale:'
     if [ -s "$run/choices" ]; then
-        echo '  1. USB drive (ext4, 256 MiB free; must stay connected)'
+        echo '  1. USB drive (ext4, 256 MiB free; must stay permanently connected)'
     else
         echo '  1. USB drive (unavailable: need writable ext4, 256 MiB free and no existing .tailscale directory)'
     fi
