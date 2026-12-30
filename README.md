@@ -9,6 +9,8 @@
 - **Automatic signed updates and rollback.** Daily checks for signed updates from Tailscale’s stable channel. Automatically restore the previous version if an update fails its health check.
 - **Internal key storage and startup integrity checks.** Device keys, configuration and trusted executable checksums stay on the router’s internal flash. Executables are verified before startup.
 
+<a href="docs/tailscale-merlin.png"><img src="docs/tailscale-merlin.png" width="640" alt="Tailscale status and subnet routing under Advanced Settings in Asuswrt-Merlin"></a>
+
 ## Install
 
 1. In Merlin, go to **Administration → System**. Enable **SSH** (LAN only) and **JFFS custom scripts and configs**. SSH public-key authentication is recommended but not required.
