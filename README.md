@@ -3,7 +3,7 @@
 - **Stock Tailscale.** Official, unmodified ARM64 binaries downloaded directly from Tailscale. Runs in kernel mode.
 - **Internal flash or USB.** Install Tailscale on USB, or install on internal flash even if it has less space than the uncompressed Tailscale requires (uses SquashFS and [mksquashfs-minimal](https://github.com/mikebeaton/mksquashfs-minimal)).
 - **Native Merlin WebUI integration.** Register, unregister, pause and resume Tailscale, check connection status and health warnings, and manage subnet routing under **Advanced Settings → Tailscale**.
-- **Automatic subnet discovery.** Select individual LAN, WAN and configured static routes to advertise. Accept routes from other Tailscale devices. Manage existing advertisements even after your network configuration changes.
+- **Automatic subnet discovery.** Select individual IPv4 and IPv6 LAN and WAN subnets and configured IPv4 static routes to advertise. Accept routes from other Tailscale devices. Manage existing advertisements even after your network configuration changes.
 - **Routing safeguards.** Automatically manage IPv4 forwarding, warn before changes that could prevent local access to your router, and identify active routing conflicts.
 - **Wireless Router, Access Point and Media Bridge support.** Reach your LAN even when this router isn’t your internet gateway. Tested in all three modes on the RT-AX86U.
 - **Automatic signed updates and rollback.** Daily checks for signed updates from Tailscale’s stable channel. Automatically restore the previous version if an update fails its health check.
@@ -23,7 +23,7 @@
 **Choosing where to run Tailscale**:
 
 - **Internal flash** does not require a permanently connected USB device, but does share `/jffs` with Merlin and other add-ons. For example, on an RT-AX86U with 45 MiB free of 47 MiB, expect about **12 MiB free after installation** and **7–8 MiB during updates**.
-- **USB** leaves more free space on the internal flash, but requires a **permanently connected** USB drive. Before running the installer, connect a trusted **ext4** volume with at least **256 MiB free**. The installer creates `.tailscale` without formatting the drive. Don’t share that directory or the volume root for writing: the programs run as root. Merlin still can (and by default still does) automatically share ordinary top-level folders over SMB.
+- **USB** leaves more free space on the internal flash, but requires a **permanently connected** USB drive. Before running the installer, connect a trusted **ext4** volume with at least **256 MiB free**. The installer creates `.tailscale` without formatting the drive. Don’t share that directory or the volume root for writing: the programs run as root. By default, Merlin automatically shares ordinary top-level folders over SMB.
 
 ## Change storage
 
@@ -65,7 +65,7 @@ Ticking an IPv4 subnet and clicking **Apply** enables system-wide IPv4 forwardin
 
 In Access Point and Media Bridge modes, withdrawing the last IPv4 route or unregistering turns forwarding off only if tailscale-merlin enabled it during this boot. In Wireless Router mode, it never turns forwarding off. IPv6 forwarding is left to the router.
 
-To use subnets shared by other Tailscale devices, tick **Accept routes advertised by other nodes** and click **Apply**. You can change this setting and **Advertise LAN** together. If two routers advertise the same LAN for [failover](https://tailscale.com/docs/how-to/set-up-high-availability), leave route acceptance off on both so neither sends local traffic through the other.
+To use subnets shared by other Tailscale devices, tick **Accept routes advertised by other nodes** and click **Apply**. If two routers advertise the same LAN for [failover](https://tailscale.com/docs/how-to/set-up-high-availability), leave route acceptance off on both so neither sends local traffic through the other.
 
 **Avoid losing local access.** Merlin warns before you withdraw a directly connected subnet with **Accept routes** still ticked. Another device may advertise the same subnet without appearing in the router’s list of approved routes. Even if that device is offline, the router may send replies through it instead of your LAN. When you turn on **Accept routes**, it warns only if another device is already the primary router for a directly connected subnet. You can cancel or **Apply anyway**. If you lose local access, open Merlin via the router’s Tailscale IP. **Remote subnets** warns when Tailscale has a route matching a directly connected subnet. Untick **Accept routes** and click **Apply**, or remove approval for the other device’s route in **Tailscale Admin**.
 
@@ -79,7 +79,7 @@ If you enable IPv6 in Merlin while Tailscale is running, its IPv6 address may sh
 
 At 04:00 router time the service checks for stable Tailscale updates. It uses Tailscale’s signed updater. Existing health warnings don’t block updates. If the new daemon doesn’t come online without new warnings within 30 seconds, the service restores the previous binaries. Check **System Log** for `TailscaleUpdate`. To update the Merlin scripts and page, rerun the latest installer.
 
-**Internal flash updates.** The updater prepares the new programs in RAM while Tailscale is running. It keeps the old daemon on flash until the new one passes its health check. To fit both, it temporarily moves the command-line tool (`tailscale`) into RAM. It checks the actual image sizes before switching and budgets at least 6 MiB of free flash for other uses. If space is insufficient, free space on `/jffs` or [move to USB](#change-storage), then retry.
+**Internal flash updates.** The updater keeps the old daemon on flash until the new one passes its health check. It budgets at least 6 MiB of free flash for other uses. If space is insufficient, free space on `/jffs` or [move to USB](#change-storage), then retry.
 
 If power fails during an update, the router can start the last committed daemon without internet access. If the command-line tool is missing, it tries to download the matching version and verifies it against the saved checksum. Some controls, including registration and route changes, need that tool. To retry recovery or an update, SSH into the router and run `/jffs/scripts/tailscale-merlin update`.
 
