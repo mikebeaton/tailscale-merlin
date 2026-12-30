@@ -3,8 +3,18 @@ images=$state/flash
 base=$run/flash
 work=$run/stage
 packer=$images/mksquashfs
-packer_version=v4.7.5-1
-packer_sha=3d97489c3833a7d784d283c173c0e8a95baadd4bf49cc2d00091a840466f86b1
+case $ts_arch in
+    arm64)
+        packer_arch=arm64
+        packer_version=v4.7.5-1
+        packer_sha=3d97489c3833a7d784d283c173c0e8a95baadd4bf49cc2d00091a840466f86b1
+        daemon_kib=18608 cli_kib=14152;;
+    arm)
+        packer_arch=armv7
+        packer_version=v4.7.5-2
+        packer_sha=a43ddf92648a2b6cd92bb3568f11affb06459a59a9e7ed79f54051465d984f85
+        daemon_kib=17332 cli_kib=14172;;
+esac
 reserve=6144 # KiB kept free for Merlin and other add-ons, even during updates
 # SquashFS images used ~1.7% extra on JFFS2. Keep 3% for UBIFS and ext4.
 if grep -q ' /jffs jffs2 ' /proc/mounts; then overhead=2; else overhead=3; fi
@@ -73,7 +83,7 @@ choose_storage() {
         echo '  1. USB drive (unavailable: need writable ext4, 256 MiB free and no existing .tailscale directory)'
     fi
     echo '  2. Internal flash (compressed, no USB required)'
-    flash_estimate 18608 14152
+    flash_estimate "$daemon_kib" "$cli_kib"
     show_flash_estimate
     reason=$(flash_unavailable)
     if [ -n "$reason" ]; then echo "     Unavailable: $reason"; fi
@@ -120,7 +130,7 @@ clear_stage() {
 fetch_packer() {
     echo "Downloading mksquashfs-minimal $packer_version..."
     curl -qfsSL --proto '=https' --proto-redir '=https' --max-time 120 \
-        "https://github.com/mikebeaton/mksquashfs-minimal/releases/download/$packer_version/mksquashfs-arm64" -o "$work/mksquashfs"
+        "https://github.com/mikebeaton/mksquashfs-minimal/releases/download/$packer_version/mksquashfs-$packer_arch" -o "$work/mksquashfs"
     verified "$work/mksquashfs" "$packer_sha" || fail 'mksquashfs checksum mismatch'
     chmod 700 "$work/mksquashfs"
 }
@@ -204,7 +214,7 @@ mount_cli() {
 repair_cli() {
     echo 'Restoring the matching Tailscale CLI...' > "$run/storage-error"
     prepare_stage
-    pkg=tailscale_${installed_version}_arm64
+    pkg=tailscale_${installed_version}_$ts_arch
     curl -qfsSL --proto '=https' --proto-redir '=https' --max-time 180 \
         "https://pkgs.tailscale.com/stable/$pkg.tgz" -o "$work/recover.tgz" || flash_error 'CLI recovery download failed. Run the update command to retry.'
     tar -xzOf "$work/recover.tgz" "$pkg/tailscale" > "$work/tailscale"

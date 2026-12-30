@@ -15,9 +15,12 @@ space() { :; }
 sync() { :; }
 sleep() { :; }
 curl() { echo corrupt > "$file"; }
-if (install) > "$run/output" 2>&1; then exit 1; fi
-grep -q 'Archive checksum mismatch' "$run/output"
-[ ! -e "$base" ] && [ ! -e "$state/current" ] || exit 1
+for ts_arch in arm arm64; do
+    if (install) > "$run/output" 2>&1; then exit 1; fi
+    grep -Fq "Downloading tailscale_1.106.6_$ts_arch.tgz" "$run/output"
+    grep -q 'Archive checksum mismatch' "$run/output"
+    [ ! -e "$base" ] && [ ! -e "$state/current" ] || exit 1
+done
 
 # Keep only the latest bytes and let the open writer continue after rotation.
 (

@@ -15,7 +15,7 @@ cat > "$root/bin/mock" <<'MOCK'
 case ${0##*/} in
     # Merlin also ships /usr/sbin/sh (memaccess), which can return success.
     sh) echo "$*" >> "$ROOT/wrong-shell";;
-    uname) echo aarch64;;
+    uname) echo "${TEST_MACHINE:-aarch64}";;
     nvram)
         if [ "$2" = "${FAIL_KEY:-}" ]; then echo am_addons; exit 1; fi
         case $2 in jffs2_scripts) echo 1;; rc_support) echo am_addons;; sw_mode) echo "${MODE:-3}";; wlc_psta) echo "${PSTA:-1}";; *) echo 0;; esac;;
@@ -55,6 +55,8 @@ seed() {
 }
 seed
 install_test() { PATH="$root/bin:$PATH" /bin/bash "$root/install" > "$root/output"; }
+if (export TEST_MACHINE=armv6l; install_test) 2> "$root/err"; then exit 1; fi
+grep -q 'ARMv7 or ARM64 required' "$root/err"
 # Even plausible output from a failed read must not pass preflight.
 if (export FAIL_KEY=rc_support; install_test) 2> "$root/err"; then exit 1; fi
 grep -q 'NVRAM read failed: rc_support' "$root/err"
@@ -94,7 +96,12 @@ grep -Fxq 'echo unrelated' "$service"
 mv "$root/unmodified" "$service"
 install_test
 cmp "$root/start" "$scripts/services-start"
+# Recognise the original ARM64 service header on upgrade.
+sed 's/^# Asuswrt-Merlin\. Install/# Asuswrt-Merlin, ARM64. Install/' "$service" > "$root/old-service"
+cat "$root/old-service" > "$service"
 install_test
+grep -q '^# Asuswrt-Merlin\. Install' "$service"
+(export TEST_MACHINE=armv7l; install_test)
 for name in services-start services-stop unmount post-mount service-event-end; do
     path=$scripts/$name
     [ -x "$path" ] && [ ! -L "$path" ] && [ "$(grep -Fc " hook $name " "$path")" -eq 1 ] || exit 1

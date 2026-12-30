@@ -1,5 +1,5 @@
 #!/bin/sh
-# Asuswrt-Merlin, ARM64. Install as /jffs/scripts/tailscale-merlin.
+# Asuswrt-Merlin. Install as /jffs/scripts/tailscale-merlin.
 
 set -eu
 umask 077
@@ -194,8 +194,11 @@ wait_healthy() {
 
 # Only the initial package needs a pinned checksum. Subsequent updates use distsign.
 download_initial() {
-    pkg=tailscale_1.106.6_arm64
-    sha=76acc25127c51ea02241030e996e986144d8b9e1097140bba84bd37853ed0c28
+    pkg=tailscale_1.106.6_$ts_arch
+    case $ts_arch in
+        arm64) sha=76acc25127c51ea02241030e996e986144d8b9e1097140bba84bd37853ed0c28;;
+        arm) sha=ea9d0c86cc5018233ad4a0669e0ddda5de9b38c97d86782ff59cbfee04d620fc;;
+    esac
     file=$1/install.tgz
     echo "Downloading $pkg.tgz from pkgs.tailscale.com..."
     curl -fS --progress-bar --max-time 180 "https://pkgs.tailscale.com/stable/$pkg.tgz" -o "$file"
@@ -323,8 +326,12 @@ case $1 in
     *) flock -x 9;;
 esac
 grep -Eq ' /jffs (jffs2|ubifs|ext4) rw,' /proc/mounts || fail 'JFFS not mounted'
+case $(uname -m) in
+    aarch64) ts_arch=arm64;;
+    armv7l) ts_arch=arm;;
+    *) fail 'ARMv7 or ARM64 required';;
+esac
 if [ "$1" = install ]; then
-    [ "$(uname -m)" = aarch64 ] || fail 'ARM64 required'
     [ ! -e "$state/current" ] || fail 'Already installed'
     . "$addon/flash.sh"
     choose_storage

@@ -51,7 +51,7 @@ addon=/jffs/addons/tailscale-merlin
 . ./hooks.sh
 . ./nvram.sh
 fail() { echo "$*" >&2; exit 1; }
-[ "$(uname -m)" = aarch64 ] || fail 'ARM64 required'
+case $(uname -m) in aarch64|armv7l) ;; *) fail 'ARMv7 or ARM64 required';; esac
 scripts_enabled=$(nvram_get jffs2_scripts) || exit 1
 [ "$scripts_enabled" = 1 ] || fail 'Enable JFFS custom scripts first'
 grep -Eq ' /jffs (jffs2|ubifs|ext4) rw,' /proc/mounts || fail 'JFFS not writable'
@@ -62,7 +62,8 @@ flock -n 6 || fail 'Another install or uninstall is running'
 prepare_hooks
 if [ -e "$service" ] || [ -L "$service" ]; then
     [ -f "$service" ] && [ ! -L "$service" ] &&
-        grep -Fxq '# Asuswrt-Merlin, ARM64. Install as /jffs/scripts/tailscale-merlin.' "$service" || fail "Unrecognised $service"
+        grep -Fxq -e '# Asuswrt-Merlin. Install as /jffs/scripts/tailscale-merlin.' \
+            -e '# Asuswrt-Merlin, ARM64. Install as /jffs/scripts/tailscale-merlin.' "$service" || fail "Unrecognised $service"
     # Another add-on may have appended commands through an old hook symlink.
     # Only migrate unmodified v1.0.0, v1.0.1 and v1.1.0 services automatically.
     for name in $hooks; do

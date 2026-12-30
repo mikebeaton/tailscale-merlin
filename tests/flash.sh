@@ -9,8 +9,6 @@ if [ "$#" = 0 ]; then
     sed -e 's@/dev/tty@"$t/answer"@g' -e 's@/proc/mounts@"$t/mounts"@g' flash.sh > "$t/flash.sh"
     sed -e 's@/dev/tty@"$t/answer"@g' -e 's@/proc/sys/kernel/random/uuid@"$t/token"@' migrate.sh > "$t/migrate.sh"
     sed -n '/^manifest() {/,/^space() /p' tailscale-merlin > "$t/usb.sh"
-    # Migration sources flash.sh again, so reapply the hardware stubs too.
-    sed -n '/^ram_ready() /,/^detach() /p' "$0" >> "$t/flash.sh"
     echo marker > "$t/token"
     # Start a fresh shell for each service call (including its EXIT trap).
     invoke() {
@@ -24,6 +22,10 @@ if [ "$#" = 0 ]; then
     invoke estimate-ubifs
     echo '/dev/mmcblk0p3 /jffs ext4 rw,relatime' > "$t/mounts"
     invoke estimate-ext4
+    invoke assets-arm64
+    invoke assets-arm
+    # Migration sources flash.sh again, so reapply the hardware stubs too.
+    sed -n '/^ram_ready() /,/^detach() /p' "$0" >> "$t/flash.sh"
     echo 'flash /jffs jffs2 rw,relatime' > "$t/mounts"
     invoke estimate-new
     echo 0 > "$t/answer"
@@ -131,6 +133,7 @@ if [ "$#" = 0 ]; then
 fi
 
 t=$1; scenario=$2; run=$t/run; state=$t/state; self=/bin/true; addon=$t
+case $scenario in assets-arm|repair-arm) ts_arch=arm;; *) ts_arch=arm64;; esac
 . "$t/usb.sh"
 . "$t/migrate.sh"
 . "$t/flash.sh"
@@ -141,6 +144,21 @@ usb_list() { :; }
 choose_usb() { uuid=abcd; }
 find_usb() { usb="$t/USB drive"; base=$usb/.tailscale; [ "$scenario:$uuid" != late:abcd ] && [ "$uuid" = abcd ]; }
 space() { :; }
+if [ "$scenario" = assets-arm ] || [ "$scenario" = assets-arm64 ]; then
+    case $scenario in
+        assets-arm) expected=armv7;;
+        assets-arm64) expected=arm64;;
+    esac
+    curl() {
+        case $* in *"/mksquashfs-$expected -o "*) ;; *) exit 1;; esac
+        echo untrusted > "$work/mksquashfs"
+    }
+    mkdir -p "$work"
+    if (fetch_packer) > "$t/output" 2>&1; then exit 1; fi
+    grep -q 'mksquashfs checksum mismatch' "$t/output"
+    rm "$work/mksquashfs"
+    exit 0
+fi
 ram_ready() { :; }
 flash_unavailable() { :; }
 free_kb() { if [ "$scenario" = low ] || [ "$scenario" = move-low ]; then echo 1024; else echo 46000; fi; }
@@ -174,8 +192,9 @@ start() {
 stop() { rm -f "$t/running"; }
 running() { pid=42; [ -f "$t/running" ]; }
 readlink() { echo "$base/$(cat "$t/running")/tailscaled"; }
-curl() { :; }
+curl() { case $* in *"/tailscale_1.2.3_$ts_arch.tgz -o "*) ;; *) exit 1;; esac; }
 tar() {
+    [ "$3" = "tailscale_1.2.3_$ts_arch/tailscale" ] || exit 1
     if [ "$scenario" = bad-repair ]; then echo untrusted; else cat "$images/$slot.sqfs"; fi
 }
 case $scenario in
@@ -198,7 +217,7 @@ case $scenario in
         else find_usb; active=$base/$slot; migrate "$active"; fi;;
     start|restart) flash_service "$scenario";;
     remove) flash_remove;;
-    repair|bad-repair) flash_service repair;;
+    repair|repair-arm|bad-repair) flash_service repair;;
     corrupt) echo corrupt >> "$images/$slot.sqfs"; flash_service restart;;
     *) flash_service update;;
 esac

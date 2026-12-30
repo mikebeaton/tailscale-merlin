@@ -66,7 +66,7 @@ confirm_move() {
 move_to_flash() {
     . "$addon/flash.sh"
     [ ! -e "$images" ] && [ ! -L "$images" ] || fail "Check existing files in $images"
-    flash_estimate 18608 14152
+    flash_estimate "$daemon_kib" "$cli_kib"
     reason=$(flash_unavailable)
     [ -z "$reason" ] || fail "$reason"
     prepare_stage

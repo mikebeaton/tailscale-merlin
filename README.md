@@ -1,6 +1,6 @@
 # Stock Tailscale on Asuswrt-Merlin
 
-- **Stock Tailscale.** Official, unmodified ARM64 binaries downloaded directly from Tailscale. Runs in kernel mode.
+- **Stock Tailscale.** Official, unmodified ARMv7 and ARM64 binaries downloaded directly from Tailscale. Runs in kernel mode.
 - **Internal flash or USB.** Install Tailscale on USB, or install on internal flash even if it has less space than the uncompressed Tailscale requires (uses SquashFS and [mksquashfs-minimal](https://github.com/mikebeaton/mksquashfs-minimal)).
 - **Native Merlin WebUI integration.** Register, unregister, pause and resume Tailscale, check connection status and health warnings, and manage subnet routing under **Advanced Settings → Tailscale**.
 - **Automatic subnet discovery.** Select individual IPv4 and IPv6 LAN and WAN subnets and configured IPv4 static routes to advertise. Accept routes from other Tailscale devices. Manage existing advertisements even after your network configuration changes.
@@ -87,7 +87,7 @@ If power fails during an update, the router can start the last committed daemon 
 
 ### How the router verifies Tailscale
 
-**Downloads.** The installer includes [Tailscale’s published SHA-256 checksum](https://pkgs.tailscale.com/stable/tailscale_1.106.6_arm64.tgz.sha256) for the official 1.106.6 ARM64 archive. It checks the download against that value before extracting either program. Subsequent updates use Tailscale’s own signature verification system (`distsign`).
+**Downloads.** The installer includes Tailscale’s published SHA-256 checksums for the official 1.106.6 [ARMv7](https://pkgs.tailscale.com/stable/tailscale_1.106.6_arm.tgz.sha256) and [ARM64](https://pkgs.tailscale.com/stable/tailscale_1.106.6_arm64.tgz.sha256) archives. It checks the download against the matching checksum before extracting either program. Subsequent updates use Tailscale’s own signature verification system (`distsign`).
 
 **Startup.** The router checks the executables against SHA-256 checksums saved in `/jffs/tailscale/current`. After an update, it replaces the checksums only if the new daemon passes its health check.
 
