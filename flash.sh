@@ -245,7 +245,7 @@ rollback_flash() {
     clear_stage
 }
 flash_update() {
-    before=$(online_warnings "$active" "$base/cli") || fail 'Update skipped: cannot confirm current daemon is online'
+    before=$(health_snapshot "$active" "$base/cli") || fail 'Update skipped: cannot confirm current daemon is online'
     prepare_stage
     cp "$active/tailscaled" "$base/cli/tailscale" "$work/"
     signed_update "$work"

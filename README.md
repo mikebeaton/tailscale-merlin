@@ -20,22 +20,24 @@
 
 3. Choose **USB drive** and select a volume, or choose **Internal flash** and wait for compression before confirming. Once installation finishes, you can close SSH. Rerunning the installer keeps your existing storage choice. To move an existing installation, see [Change storage](#change-storage).
 
-Choose where to run Tailscale:
+**Choosing where to run Tailscale**:
 
 - **Internal flash** does not require a permanently connected USB device, but does share `/jffs` with Merlin and other add-ons. For example, on an RT-AX86U with 45 MiB free of 47 MiB, expect about **12 MiB free after installation** and **7–8 MiB during updates**.
 - **USB** leaves more free space on the internal flash, but requires a **permanently connected** USB drive. Before running the installer, connect a trusted **ext4** volume with at least **256 MiB free**. The installer creates `.tailscale` without formatting the drive. Don’t share that directory or the volume root for writing: the programs run as root. Merlin still can (and by default still does) automatically share ordinary top-level folders over SMB.
 
 ## Change storage
 
-You can move between USB and internal flash without re-registering. Tailscale must be online to migrate. In **Advanced Settings → Tailscale**, click **Change to USB storage** or **Change to flash storage** to see the command. When running from flash, the link appears only if a suitable USB volume is available. Click the refresh arrow after connecting a drive to check immediately. SSH into the router from the LAN, **not through Tailscale**, and run:
+You can move between USB and internal flash without re-registering. Tailscale must be online, paused or awaiting registration. If it can’t connect, pause it before migrating.
+
+In **Advanced Settings → Tailscale**, click **Change to USB storage** or **Change to flash storage** to see the command. When running from flash, the link appears only if a suitable USB volume is available. Click the refresh arrow after connecting a drive to check immediately. SSH into the router from the LAN, **not through Tailscale**, and run:
 
 ```sh
 /jffs/scripts/tailscale-merlin migrate
 ```
 
-The command copies the installed programs without downloading Tailscale again. Moving to flash also downloads and verifies the compression tool. Moving to USB needs no compression or large temporary files on flash, so you can still move if a Tailscale update no longer fits.
+The command copies the installed programs without downloading Tailscale again. Moving to flash needs internet access to download and verify the compression tool. Moving to USB needs neither internet access nor large temporary files on flash, so you can still move if a Tailscale update no longer fits.
 
-Tailscale will restart briefly. The router switches storage only after the new daemon passes its health check, then removes the previous programs. It keeps your device identity, settings and update history. If moving to flash, wait for confirmation before disconnecting the drive.
+Tailscale restarts briefly. If it was online, it must come back online without new health warnings. If it was paused or awaiting registration, it must return to that state. Otherwise the router rolls back the move. Your device identity, settings and update history stay the same. If moving to flash, wait for confirmation before disconnecting the drive.
 
 ## Register the router
 

@@ -136,7 +136,7 @@ attach() {
 }
 detach() { rm -f "$1/tailscaled" "$1/tailscale"; }
 signed_update() { echo upgraded > "$1/tailscale"; echo upgraded > "$1/tailscaled"; }
-online_warnings() { echo '[]'; }
+health_snapshot() { echo '{"state":"Running","warnings":[]}'; }
 wait_healthy() {
     if [ "$scenario" = fail-move ]; then [ "$1" = "$active" ]; else [ "$scenario:${1##*/}" != unhealthy:b ]; fi
 }

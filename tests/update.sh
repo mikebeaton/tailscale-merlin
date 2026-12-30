@@ -69,21 +69,42 @@ start "$active"
 : > "$run/events"
 : > "$run/daemon.log"
 report '["old", "other"]'
-before=$(online_warnings "$active")
+before=$(health_snapshot "$active")
 wait_healthy "$active" "$before"
 report '["old"]'
 wait_healthy "$active" "$before"
 report null
 wait_healthy "$active" "$before"
 echo '{"BackendState":"Running","Self":{"Online":false}}' > "$active.report"
-if online_warnings "$active"; then exit 1; fi
+if health_snapshot "$active"; then exit 1; fi
 if wait_healthy "$active" "$before"; then exit 1; fi
 echo '{"BackendState":"NeedsLogin","Self":{"Online":true}}' > "$active.report"
-if online_warnings "$active"; then exit 1; fi
+if health_snapshot "$active"; then exit 1; fi
 : > "$active.report"
-if online_warnings "$active"; then exit 1; fi
+if health_snapshot "$active"; then exit 1; fi
 report '["old"]'
-if online_warnings "$t/wrong-slot"; then exit 1; fi
+if health_snapshot "$t/wrong-slot"; then exit 1; fi
+
+# Migration alone accepts paused and signed-out daemons, and must preserve
+# that state even if the new daemon appears online.
+(
+    before=$(health_snapshot "$active" "$active" migrate)
+    report '["new"]'
+    if wait_healthy "$active" "$before" "$active" migrate; then exit 1; fi
+    for status in Stopped NeedsLogin; do
+        printf '{"BackendState":"%s"}\n' "$status" > "$active.report"
+        if health_snapshot "$active"; then exit 1; fi
+        before=$(health_snapshot "$active" "$active" migrate)
+        wait_healthy "$active" "$before" "$active" migrate
+        report '[]'
+        if wait_healthy "$active" "$before" "$active" migrate; then exit 1; fi
+    done
+    for status in Running Starting NoState NeedsMachineAuth; do
+        printf '{"BackendState":"%s","Self":{"Online":false}}\n' "$status" > "$active.report"
+        if health_snapshot "$active" "$active" migrate; then exit 1; fi
+    done
+)
+report '["old"]'
 
 # Neither a no-op nor a rejected update should interrupt the running service.
 touch -t 202001010000 "$state/current"

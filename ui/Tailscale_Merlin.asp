@@ -549,7 +549,8 @@ function refreshTailscaleStatus(snapshot) {
     <p>Connect to the router over SSH from the LAN, not through Tailscale. Run:</p>
     <code>/jffs/scripts/tailscale-merlin migrate</code>
     <p id="ts-migrate-drive"></p>
-    <p>Tailscale must be online and will restart briefly. Your registration and settings stay the same.</p>
+    <p>Tailscale must be online, paused or awaiting registration. If it can’t connect, pause it before migrating.</p>
+    <p>Tailscale will restart briefly. Your registration and settings stay the same.</p>
     <div class="actions"><button type="button" class="button_gen" autofocus onclick="document.getElementById('ts-migrate').close()">Close</button></div>
 </dialog>
 <dialog class="ts-dialog" id="ts-choice" aria-labelledby="ts-choice-title">

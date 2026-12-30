@@ -52,7 +52,7 @@ abort_move() {
         if running; then stop; fi
         base=$source
         start "$active"
-        wait_healthy "$active" "$before" "$source_cli" || fail 'Could not confirm rollback; check daemon.log'
+        wait_healthy "$active" "$before" "$source_cli" migrate || fail 'Could not confirm rollback; check daemon.log'
         log 'Previous Tailscale installation restored'
     fi
     finish_move
@@ -106,7 +106,8 @@ migrate() {
     source=$base
     source_cli=$1
     switching=no
-    before=$(online_warnings "$active" "$source_cli") || fail 'Bring Tailscale online before changing storage'
+    before=$(health_snapshot "$active" "$source_cli" migrate) ||
+        fail 'Tailscale must be online, paused or awaiting registration. If it cannot connect, pause it before migrating.'
     echo 'Use a local connection. Tailscale will restart briefly.'
     if [ "$uuid" = flash ]; then
         move_to_usb
@@ -123,7 +124,7 @@ migrate() {
     stop
     base=$destination
     start "$base/a"
-    if ! wait_healthy "$base/a" "$before" "$destination_cli"; then
+    if ! wait_healthy "$base/a" "$before" "$destination_cli" migrate; then
         save_log "$run/failed.log" || :
         fail 'Destination failed its health check'
     fi
@@ -135,5 +136,5 @@ migrate() {
     if [ "$volume" = /jffs ]; then record_flash_space a; fi
     finish_move
     clear_stage
-    echo "Tailscale is online. Storage: $volume. Refresh the Merlin page to check its status."
+    echo "Migration complete. Storage: $volume. Refresh the Merlin page to check its status."
 }
