@@ -500,6 +500,7 @@ if find_usb; then exit 1; fi
 MOCK
 sh -eu "$t/usb"
 
+sh tests/launch.sh
 sh tests/update.sh
 sh tests/flash.sh
 

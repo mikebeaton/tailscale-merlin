@@ -106,6 +106,32 @@ stop() {
     fi
     rm -f "$run/pid" /www/user/tailscale-register.asp /www/user/tailscale-merlin.asp
 }
+installing=no
+ssh_warning=
+warn_ssh() {
+    [ -n "$ssh_warning" ] || return 0
+    if [ "$installing" = yes ]; then echo "$ssh_warning" >&3; else echo "$ssh_warning" >&2; fi
+}
+# nohup handles logout, but not Ctrl+C on shells without job control.
+launch() {
+    daemon=$1/tailscaled
+    if which setsid >/dev/null 2>&1; then
+        set -- setsid /bin/sh
+    elif which socat >/dev/null 2>&1; then
+        set -- socat -u STDIN EXEC:/bin/sh,nofork,setsid
+    else
+        set -- /bin/sh
+        if [ -t 2 ]; then
+            ssh_warning='Warning: This firmware cannot fully detach Tailscale from your SSH session. Pressing Ctrl+C in this session may also stop Tailscale. Close this session, and open a new one before running other commands.'
+        fi
+    fi
+    # Keep USB paths out of socat's command parser. Reserve 3 and 4 for its
+    # internal sockets and close them before exec, preserving the daemon PID.
+    TM_DAEMON="$daemon" TM_STATE="$state" nohup "$@" 3>&- 4>&- 6>&- 7>&- 9>&- >>"$run/daemon.log" 2>&1 <<'RUN' &
+exec "$TM_DAEMON" --tun=tailscale0 --statedir="$TM_STATE" </dev/null 3>&- 4>&-
+RUN
+    echo "$!" > "$run/pid"
+}
 start() {
     if running; then return; fi
     if pidof tailscaled >/dev/null; then fail 'Another tailscaled is running'; fi
@@ -116,8 +142,7 @@ start() {
     fi
     # Start clean, then append so writes follow the new end after rotation.
     : > "$run/daemon.log"
-    nohup "$1/tailscaled" --tun=tailscale0 --statedir="$state" 6>&- 7>&- 9>&- </dev/null >>"$run/daemon.log" 2>&1 &
-    echo "$!" > "$run/pid"
+    launch "$1"
     # Wait for the saved preferences without holding up Merlin or inheriting
     # the service lock: UI route changes take route.lock before this lock.
     if [ -f "$state/forward-lan" ]; then
@@ -264,6 +289,7 @@ case $hook in
 esac
 case ${1:-} in
     boot)
+        if [ "${2:-}" = installer ]; then installing=yes; fi
         cru a "$job" "0 4 * * * $self update"
         ui=/jffs/addons/tailscale-merlin/ui.sh
         if [ -x "$ui" ]; then
@@ -313,6 +339,7 @@ else
         esac
         . "$addon/flash.sh"
         flash_service "$@"
+        warn_ssh
         exit 0
     fi
 fi
@@ -357,3 +384,4 @@ case "$1" in
     update) update;;
     cli) shift; exec 9>&-; exec "$active/tailscale" "$@";;
 esac
+warn_ssh

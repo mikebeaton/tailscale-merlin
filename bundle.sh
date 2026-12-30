@@ -26,7 +26,10 @@ set -eu
 umask 077
 tmp=/tmp/tailscale-install.$$
 mkdir "$tmp"
-trap 'rm -rf "$tmp"' EXIT
+trap '
+    if [ -s "$tmp/ssh-warning" ]; then cat "$tmp/ssh-warning" >&2 || :; fi
+    rm -rf "$tmp"
+' EXIT
 cd "$tmp"
 mkdir ui
 HEADER
@@ -107,7 +110,8 @@ put ui/Tailscale_Merlin.asp "$addon/Tailscale_Merlin.asp" 644
 put ui/ui.sh "$addon/ui.sh" 700
 cd /
 echo 'Starting Tailscale and checking its status...'
-"$service" boot 6>&-
+# Keep the SSH warning after the installer's own messages.
+"$service" boot installer 3>"$tmp/ssh-warning" 6>&-
 "$addon/ui.sh" ready
 if [ -f "$addon/Tailscale.asp" ] && grep -q 'id="ts-status"' "$addon/Tailscale.asp"; then
     rm "$addon/Tailscale.asp"
