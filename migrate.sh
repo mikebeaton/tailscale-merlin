@@ -36,7 +36,7 @@ finish_move() (
         if [ "$medium" = flash ]; then remove_slots "$base"; fi
         rm "$base/.moving"
         if [ "$medium" = flash ]; then
-            rmdir "$base" 2>/dev/null || log "Left remaining files in $base for you to review."
+            rmdir "$base" 2>/dev/null || log "Left unrecognised files in $base for you to review."
         fi
     elif [ "$medium" = flash ]; then
         log 'USB migration marker missing or changed. Check the old .tailscale directory before reusing it.'

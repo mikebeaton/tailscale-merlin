@@ -114,7 +114,7 @@ uninstall() {
         "$state/derpmap.cached.json" "$state/tailscaled.log.conf" "$state/tailscaled.log1.txt" "$state/tailscaled.log2.txt"
     rm -f "$addon/Tailscale_Merlin.asp" "$addon/ui.sh" "$addon/nvram.sh" "$addon/hooks.sh" "$addon/flash.sh" "$addon/migrate.sh" "$addon/uninstall.sh" "$service"
     for dir in "$base" "$state" "$addon"; do
-        rmdir "$dir" 2>/dev/null || echo "Left remaining files in $dir for you to review."
+        rmdir "$dir" 2>/dev/null || echo "Left unrecognised files in $dir for you to review."
     done
     echo 'Uninstalled. Remove the device in Tailscale Admin if still listed.'
     echo 'Refresh Merlin to update the menu.'

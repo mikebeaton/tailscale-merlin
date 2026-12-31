@@ -208,6 +208,7 @@ echo 1 > "$forward"
 touch "$run/forwarding"
 printf 'Y\n\n' > "$root/dev/tty"
 "$addon/uninstall.sh" > "$root/out"
+grep -Fxq "Left unrecognised files in $state for you to review." "$root/out"
 if grep -q Reboot "$root/out"; then exit 1; fi
 cmp "$root/expected" "$menu"
 cmp "$root/expected" "$root/tmp/menuTree.js"
