@@ -97,6 +97,19 @@ grep -Fxq 'echo unrelated' "$service"
 mv "$root/unmodified" "$service"
 install_test
 cmp "$root/start" "$scripts/services-start"
+# Normal install replaces the released sidebar in place. If someone has
+# changed it, warn on the installer's stderr and leave their changes alone.
+cp "$menu" "$root/current-menu"
+sed '1r tests/menu-v1.js' "$root/stock" > "$menu"
+install_test 2> "$root/err"
+if grep -Fq 'Could not safely update' "$root/err"; then exit 1; fi
+cmp "$root/current-menu" "$menu"
+sed 's/var dots/var edited/' "$root/current-menu" > "$menu"
+cp "$menu" "$root/edited-menu"
+install_test 2> "$root/err"
+grep -Fq 'Could not safely update' "$root/err"
+cmp "$root/edited-menu" "$menu"
+cat "$root/current-menu" > "$menu"
 # Recognise the original ARM64 service header on upgrade.
 sed 's/^# Asuswrt-Merlin\. Install/# Asuswrt-Merlin, ARM64. Install/' "$service" > "$root/old-service"
 cat "$root/old-service" > "$service"

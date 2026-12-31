@@ -507,13 +507,17 @@ sh tests/flash.sh
 # Exercise the sidebar in a temporary web root, without mounting anything.
 sed -n '/^page=/,/^# Only publish/p' ui/ui.sh | sed 's|/tmp/|$T/|g; s|/proc/mounts|$T/menu-mounts|g' > "$t/menu-test"
 cat >> "$t/menu-test" <<'MOCK'
+set -eu
 dir=ui
 web=$T/web
 menu=$T/menu
 nvram_get() { echo am_addons; }
 flock() { :; }
 cru() { :; }
-mount() { ln -f "$3" "$menu"; echo "tmpfs $menu tmpfs rw" > "$T/menu-mounts"; }
+mount() {
+    if [ -f "$T/fail-bind" ] && [ "$3" != "$T/menuTree.js" ]; then return 1; fi
+    ln -f "$3" "$menu" && echo "tmpfs $menu tmpfs rw" > "$T/menu-mounts"
+}
 umount() { [ "$1" = "$menu" ] || exit 1; touch "$T/unmounted"; rm "$menu"; cp "$T/stock" "$menu"; : > "$T/menu-mounts"; }
 : > "$T/menu-mounts"
 echo 'url: "Main_Analysis_Content.asp"
@@ -524,6 +528,47 @@ register
 [ ! -e "$T/unmounted" ]
 [ "$(grep -Fc 'url: "/user/Tailscale_Merlin.asp"' "$menu")" = 1 ]
 cmp "$web/Tailscale_Merlin.asp" "$dir/Tailscale_Merlin.asp"
+# A running v1.0.0-v1.7.0 menu, with other add-ons on both sides.
+cp "$menu" "$T/current"
+with_neighbours() { echo '// before'; cat "$1"; echo '// after'; }
+with_neighbours "$T/current" > "$T/upgraded"
+with_neighbours "$T/stock" > "$T/remaining"
+sed -e "1r tests/menu-v1.js" "$T/stock" > "$T/legacy"
+with_neighbours "$T/legacy" > "$menu"
+cp "$menu" "$T/before-upgrade"
+touch "$T/fail-bind"
+if (register); then exit 1; fi
+cmp "$T/before-upgrade" "$menu"
+[ "$menu" -ef "$T/menuTree.js" ]
+rm "$T/fail-bind"
+register
+cmp "$T/upgraded" "$menu"
+rm "$T/unmounted"
+register
+[ ! -e "$T/unmounted" ]
+remove_menu "$T"
+cmp "$T/remaining" "$menu"
+# The new uninstaller also handles a legacy block directly.
+cat "$T/before-upgrade" > "$menu"
+remove_menu "$T"
+cmp "$T/remaining" "$menu"
+# An edited or duplicate block must never be guessed at, even on upgrade.
+refuse_changes() {
+    cp "$menu" "$T/protected"
+    rm -f "$T/unmounted"
+    register 2> "$T/menu-warning"
+    grep -Fq 'Could not safely update' "$T/menu-warning"
+    if (remove_menu "$T"); then exit 1; fi
+    cmp "$T/protected" "$menu"
+    [ ! -f "$T/unmounted" ]
+}
+sed 's/var dots/var changed/' "$T/legacy" > "$menu"
+refuse_changes
+cat "$T/current" tests/menu-v1.js > "$menu"
+refuse_changes
+cat "$T/current" "$T/current" > "$menu"
+refuse_changes
+cat "$T/legacy" > "$menu"
 # A previous version used an allocated slot, not necessarily the first one.
 sed 's|/user/Tailscale_Merlin.asp|user12.asp|' "$menu" > "$T/old-menu"
 cp "$T/old-menu" "$menu"
@@ -537,18 +582,14 @@ register
 [ -e "$T/unmounted" ]
 [ ! -e "$web/user12.asp" ] && [ ! -e "$web/user12.title" ] || exit 1
 grep -Fq 'url: "/user/Tailscale_Merlin.asp"' "$menu"
-# Do not remove an edited block or touch a different backing file.
-set -eu
-cp "$menu" "$T/original"
-sed 's/var dots/var other/' "$T/original" > "$menu"
-cp "$menu" "$T/edited"
-rm "$T/unmounted"
-if (remove_menu "$T"); then exit 1; fi
-cmp "$menu" "$T/edited"
+cmp "$T/current" "$menu"
+# Do not touch an edited block or a different backing file.
+sed 's/var dots/var other/' "$T/current" > "$menu"
+refuse_changes
 rm "$menu"
-cp "$T/original" "$menu"
-if (remove_menu "$T"); then exit 1; fi
-[ ! -e "$T/unmounted" ]
+cp "$T/legacy" "$menu"
+refuse_changes
+cp "$T/current" "$menu"
 ln -f "$menu" "$T/menuTree.js"
 remove_menu "$T"
 cmp "$menu" "$T/stock"

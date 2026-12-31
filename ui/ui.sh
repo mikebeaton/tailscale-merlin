@@ -12,6 +12,7 @@ url=/user/$page
 
 menu_entry() {
     cat <<JS
+// tailscale-merlin: begin
 var tools = menuTree.list.findIndex(function (item) {
     return item.tab.some(function (tab) { return tab.url === "Main_Analysis_Content.asp"; });
 });
@@ -38,33 +39,96 @@ if (tools !== -1) {
     }
     document.head.appendChild(dots);
 }
+// tailscale-merlin: end
 JS
 }
 
-# The uninstaller holds addonwebui.lock. Only remove our exact, unique block
-# from the shared file that is actually mounted, never from a stale copy.
-remove_menu() {
+# Both callers hold addonwebui.lock. Never edit an ambiguous block or a
+# different add-on's backing file. An upgrade can still refresh our page.
+keep_menu() {
+    [ "$action" = install ] || exit 1
+    echo 'Could not safely update the Tailscale menu entry. Reboot to refresh it.' >&2
+    exit 0
+}
+
+sync_menu() (
+    action=$1
     shared=/tmp/menuTree.js
     [ -f "$menu" ] || exit 1
-    if ! grep -Fq 'menu_Tailscale' "$menu"; then return; fi
-    [ ! -L "$shared" ] && [ "$shared" -ef "$menu" ] || exit 1
-    [ "$(grep -Fc " $menu " /proc/mounts)" = 1 ] || exit 1
-    menu_entry > "$1/entry"
-    first=$(grep -nFx "$(head -n 1 "$1/entry")" "$menu" | cut -d: -f1)
-    case $first in ''|*[!0-9]*) exit 1;; esac
-    last=$((first + $(wc -l < "$1/entry") - 1))
-    sed -n "${first},${last}p" "$menu" | cmp -s - "$1/entry" || exit 1
-    sed "${first},${last}d" "$menu" > "$1/clean"
-    if grep -Fq 'menu_Tailscale' "$1/clean"; then exit 1; fi
+    work=${2:-/tmp/tailscale-menu.$$}
+    if [ "$action" = install ]; then
+        mkdir "$work" || exit 1
+        trap 'rm -rf "$work"' EXIT
+    fi
+    mounted=$(grep -Fc " $menu " /proc/mounts || :)
+    if [ "$mounted" != 0 ]; then
+        [ "$mounted" = 1 ] && [ ! -L "$shared" ] && [ "$shared" -ef "$menu" ] || keep_menu
+    fi
+    menu_entry > "$work/entry" || exit 1
+    old=
+    markers='menu_Tailscale|Tailscale_Merlin[.]asp|^// tailscale-merlin:'
+    if grep -Eq "$markers" "$menu"; then
+        [ "$mounted" = 1 ] || keep_menu
+        first=$(grep -nFx '// tailscale-merlin: begin' "$menu" | cut -d: -f1)
+        if [ -n "$first" ]; then
+            lines=$(wc -l < "$work/entry")
+        else
+            # v1.0.0 through v1.7.0 used the same unmarked ten lines.
+            first=$(grep -nFx 'var tools = menuTree.list.findIndex(function (item) {' "$menu" | cut -d: -f1)
+            lines=10
+        fi
+        case $first in ''|*[!0-9]*) keep_menu;; esac
+        last=$((first + lines - 1))
+        sed -n "${first},${last}p" "$menu" > "$work/found" || exit 1
+        sed "${first},${last}d" "$menu" > "$work/rest" || exit 1
+        if grep -Eq "$markers" "$work/rest"; then keep_menu; fi
 
+        # Before the fixed URL, Merlin allocated a numbered user page.
+        old=$(sed -n 's/.*url: "\(user[0-9][0-9]*\.asp\)", tabName: "Tailscale".*/\1/p' "$work/found")
+        if [ -n "$old" ]; then
+            [ ! -L "$web/$old" ] && grep -q 'id="ts-status"' "$web/$old" || exit 1
+            sed 's|url: "user[0-9][0-9]*\.asp"|url: "'"$url"'"|' "$work/found" > "$work/normal" || exit 1
+            mv "$work/normal" "$work/found" || exit 1
+        fi
+        if cmp -s "$work/found" "$work/entry"; then
+            if [ "$action" = install ] && [ -z "$old" ]; then exit 0; fi
+        else
+            digest=$(openssl dgst -sha256 -r "$work/found") || keep_menu
+            [ "${digest%% *}" = 39fa666dc709f982dda55d34ab32c557e93791a85c9da5c0d5ee6ebecfaad42c ] || keep_menu
+        fi
+        if [ "$action" = remove ]; then
+            mv "$work/rest" "$work/new" || exit 1
+        else
+            sed -e "${first}r $work/entry" -e "${first},${last}d" "$menu" > "$work/new" || exit 1
+        fi
+    else
+        [ "$action" = install ] || exit 0
+        [ "$(grep -c '^return menuTree;' "$menu")" = 1 ] || exit 1
+        grep -q 'url: "Main_Analysis_Content.asp"' "$menu" || exit 1
+        {
+            sed '/^return menuTree;/,$d' "$menu" &&
+            cat "$work/entry" &&
+            sed -n '/^return menuTree;/,$p' "$menu"
+        } > "$work/new" || exit 1
+    fi
+    if [ "$action" = install ]; then
+        grep -Fq "url: \"$url\", tabName: \"Tailscale\"" "$work/new" || exit 1
+    fi
     # Keep the original available for rollback until the new menu is live.
-    umount "$menu"
-    if ! cmp -s "$1/clean" "$menu" && ! mount -o bind "$1/clean" "$menu"; then
-        mount -o bind "$shared" "$menu"
+    if [ "$mounted" = 1 ]; then umount "$menu" || exit 1; fi
+    if ! cmp -s "$work/new" "$menu" && ! mount -o bind "$work/new" "$menu"; then
+        if [ "$mounted" = 1 ]; then mount -o bind "$shared" "$menu"; fi
         exit 1
     fi
-    mv -f "$1/clean" "$shared"
-}
+    mv -f "$work/new" "$shared" || exit 1
+    if [ -n "$old" ] && [ "$action" = install ]; then
+        rm -f "$web/$old"
+        title=$web/${old%.asp}.title
+        if [ -f "$title" ] && [ "$(cat "$title")" = Tailscale ]; then rm "$title"; fi
+    fi
+)
+
+remove_menu() { sync_menu remove "$1"; }
 
 register() {
     support=$(nvram_get rc_support) || exit 1
@@ -77,36 +141,7 @@ register() {
     cp "$dir/$page" "$web/$page.new"
     mv "$web/$page.new" "$web/$page"
 
-    old=
-    entry="url: \"$url\", tabName: \"Tailscale\""
-    if grep -Fq "$entry" "$menu"; then
-        : # Already registered. Only the page needed refreshing.
-    elif grep -q 'index: "menu_Tailscale"' "$menu"; then
-        # Upgrade the old numbered entry in place without touching other add-ons.
-        old=$(sed -n '/index: "menu_Tailscale"/{n;s/.*url: "\(user[0-9][0-9]*\.asp\)", tabName: "Tailscale".*/\1/p;}' "$menu")
-        [ -n "$old" ] && grep -q 'id="ts-status"' "$web/$old" || exit 1
-        sed '/index: "menu_Tailscale"/{n;s|url: "user[0-9][0-9]*\.asp"|url: "'"$url"'"|;}' "$menu" > /tmp/menuTree.js.new
-    else
-        grep -q '^return menuTree;' "$menu" || exit 1
-        grep -q 'url: "Main_Analysis_Content.asp"' "$menu" || exit 1
-        # Insert after Network Tools, preserving other add-ons and the stock CSS.
-        {
-            sed '/^return menuTree;/,$d' "$menu"
-            menu_entry
-            sed -n '/^return menuTree;/,$p' "$menu"
-        } > /tmp/menuTree.js.new
-    fi
-    if ! grep -Fq "$entry" "$menu"; then
-        grep -Fq "$entry" /tmp/menuTree.js.new || exit 1
-        if grep -q " $menu " /proc/mounts; then umount "$menu"; fi
-        mv /tmp/menuTree.js.new /tmp/menuTree.js
-        mount -o bind /tmp/menuTree.js "$menu"
-    fi
-    if [ -n "$old" ]; then
-        rm -f "$web/$old"
-        title=$web/${old%.asp}.title
-        if [ -f "$title" ] && [ "$(cat "$title")" = Tailscale ]; then rm "$title"; fi
-    fi
+    sync_menu install || exit 1
     flock -u 8
     cru a TailscaleStatus "* * * * * /jffs/scripts/tailscale-merlin rotate-log; $dir/ui.sh status"
     echo "Merlin menu: Advanced Settings > Tailscale ($url)"
