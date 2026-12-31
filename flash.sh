@@ -172,7 +172,9 @@ clear_stage() {
     rm -rf "$work"
 }
 fetch_packer() {
-    echo "Downloading mksquashfs-minimal $packer_version..."
+    packer_target=
+    if dual_arch; then packer_target=" for $packer_arch"; fi
+    echo "Downloading mksquashfs-minimal $packer_version$packer_target..."
     curl -qfsSL --proto '=https' --proto-redir '=https' --max-time 120 \
         "https://github.com/mikebeaton/mksquashfs-minimal/releases/download/$packer_version/mksquashfs-$packer_arch" -o "$work/mksquashfs"
     verified "$work/mksquashfs" "$packer_sha" || fail 'mksquashfs checksum mismatch'

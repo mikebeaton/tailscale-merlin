@@ -28,6 +28,8 @@ if [ "$#" = 0 ]; then
     invoke estimate-ext4
     invoke assets-arm64
     invoke assets-arm
+    invoke dual-assets-arm64
+    invoke dual-assets-arm
     # Migration sources flash.sh again, so reapply the hardware stubs too.
     sed -n '/^ram_ready() /,/^detach() /p' "$0" >> "$t/flash.sh"
     echo 'flash /jffs jffs2 rw,relatime' > "$t/mounts"
@@ -182,7 +184,7 @@ t=$1; scenario=$2; run=$t/run; state=$t/state; self=/bin/true; addon=$t
 native_arch=arm64
 . "$t/usb.sh"
 case $scenario in
-    assets-arm) ts_arch=arm;;
+    assets-arm|dual-assets-arm) ts_arch=arm;;
     *) if [ -f "$state/current" ]; then read_installation; else ts_arch=$native_arch; fi;;
 esac
 . "$t/migrate.sh"
@@ -194,8 +196,10 @@ usb_list() { :; }
 choose_usb() { uuid=abcd; }
 find_usb() { usb="$t/USB drive"; base=$usb/.tailscale; [ "$scenario:$uuid" != late:abcd ] && [ "$uuid" = abcd ]; }
 space() { :; }
-if [ "$scenario" = assets-arm ] || [ "$scenario" = assets-arm64 ]; then
-    case $scenario in
+dual_arch() { case $scenario in dual*) return 0;; *) return 1;; esac; }
+asset=${scenario#dual-}
+if [ "$asset" = assets-arm ] || [ "$asset" = assets-arm64 ]; then
+    case $asset in
         assets-arm) expected=armv7;;
         assets-arm64) expected=arm64;;
     esac
@@ -205,12 +209,14 @@ if [ "$scenario" = assets-arm ] || [ "$scenario" = assets-arm64 ]; then
     }
     mkdir -p "$work"
     if (fetch_packer) > "$t/output" 2>&1; then exit 1; fi
+    target=
+    if dual_arch; then target=" for $expected"; fi
+    grep -Fxq "Downloading mksquashfs-minimal $packer_version$target..." "$t/output"
     grep -q 'mksquashfs checksum mismatch' "$t/output"
     rm "$work/mksquashfs"
     exit 0
 fi
 ram_ready() { :; }
-dual_arch() { case $scenario in dual*) return 0;; *) return 1;; esac; }
 free_kb() {
     case $scenario in
         low|move-low|dual-low) echo 1024;;
