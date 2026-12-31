@@ -170,7 +170,7 @@ async function testRefresh() {
     assert(fields['ts-change-storage'].hidden);
     for (const bits of ['', '32', '64']) {
         await ctx.refreshTailscaleStatus({...data, version:'1.106.6', bits});
-        assert.equal(fields['ts-version'].textContent, bits ? `1.106.6 (${bits}-bit)` : '1.106.6');
+        assert.equal(fields['ts-version'].textContent, bits ? `1.106.6 ${bits}-bit` : '1.106.6');
     }
     box().checked = true;
     box().onchange();

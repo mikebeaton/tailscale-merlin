@@ -472,7 +472,7 @@ function refreshTailscaleStatus(snapshot) {
                 'Keep the USB drive connected permanently. Tailscale will run from it.' :
                 'Keep the USB drive connected until the router confirms the move to internal flash succeeded.';
             get('storage-note').textContent = data.storageWarning ? ' · ' + data.storageWarning : '';
-            get('version').textContent = data.version ? data.version + (data.bits ? ' (' + data.bits + '-bit)' : '') : '—';
+            get('version').textContent = data.version ? data.version + (data.bits ? ' ' + data.bits + '-bit' : '') : '—';
             get('checked').textContent = updateTime(data.lastChecked);
             get('updated').textContent = updateTime(data.lastUpdated);
             get('ip').textContent = data.ip || '—';
