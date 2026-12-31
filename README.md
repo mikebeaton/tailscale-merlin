@@ -11,6 +11,8 @@
 
 <a href="docs/tailscale-merlin.png"><img src="docs/tailscale-merlin.png" width="640" alt="Tailscale status and subnet routing under Advanced Settings in Asuswrt-Merlin"></a>
 
+<a href="docs/tailscale-merlin-rog.png"><img src="docs/tailscale-merlin-rog.png" width="820" alt="Tailscale status and subnet routing in the Asuswrt-Merlin ROG theme"></a>
+
 ## Install
 
 1. In Merlin, go to **Administration → System**. Enable **SSH** (LAN only) and **JFFS custom scripts and configs**. SSH public-key authentication is recommended but not required.
