@@ -2,14 +2,14 @@
 
 - **Stock Tailscale.** Official, unmodified ARMv7 and ARM64 binaries downloaded directly from Tailscale. Runs in kernel mode.
 - **Internal flash or USB.** Install Tailscale on USB, or install on internal flash even if it has less space than the uncompressed Tailscale requires (uses SquashFS and [mksquashfs-minimal](https://github.com/mikebeaton/mksquashfs-minimal)).
-- **Native Merlin WebUI integration.** Register, unregister, pause and resume Tailscale, check connection status and health warnings, and manage subnet routing under **Advanced Settings → Tailscale**.
+- **Native Merlin WebUI integration.** Register, unregister, pause and resume Tailscale, check connection status and health warnings, and manage subnet routing under **Advanced Settings → Tailscale**. Supports ROG and standard router themes.
 - **Automatic subnet discovery.** Select individual IPv4 and IPv6 LAN and WAN subnets and configured IPv4 static routes to advertise. Accept routes from other Tailscale devices. Manage existing advertisements even after your network configuration changes.
 - **Routing safeguards.** Automatically manage IPv4 forwarding, warn before changes that could prevent local access to your router, and identify active routing conflicts.
 - **Wireless Router, Access Point and Media Bridge support.** Reach your LAN even when this router isn’t your internet gateway. Tested in all three modes on the RT-AX86U.
 - **Automatic signed updates and rollback.** Daily checks for signed updates from Tailscale’s stable channel. Automatically restore the previous version if an update fails its health check.
 - **Internal key storage and startup integrity checks.** Device keys, configuration and trusted executable checksums stay on the router’s internal flash. Executables are verified before startup.
 
-<a href="docs/tailscale-merlin.png"><img src="docs/tailscale-merlin.png" width="640" alt="Tailscale status and subnet routing under Advanced Settings in Asuswrt-Merlin"></a>
+<a href="docs/tailscale-merlin.png"><img src="docs/tailscale-merlin.png" width="49%" alt="Tailscale status and subnet routing under Advanced Settings in Asuswrt-Merlin"></a> <a href="docs/tailscale-merlin-rog.png"><img src="docs/tailscale-merlin-rog.png" width="49%" alt="Tailscale status and subnet routing in the Asuswrt-Merlin ROG theme"></a>
 
 ## Install
 
