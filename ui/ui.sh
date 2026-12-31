@@ -19,7 +19,23 @@ if (tools !== -1) {
     menuTree.list.splice(tools + 1, 0, {menuName: "Tailscale", index: "menu_Tailscale",
         tab: [{url: "$url", tabName: "Tailscale"}]});
     var dots = document.createElement("style");
-    dots.textContent = ".menu_Tailscale:before{content:'';display:block;position:relative;top:15px;left:15px;width:6px;height:6px;border-radius:50%;background:#fff;box-shadow:-9px 0 #fff,9px 0 #fff,0 9px #fff,-9px -9px #ffffff66,0 -9px #ffffff66,9px -9px #ffffff66,-9px 9px #ffffff66,9px 9px #ffffff66}";
+    if (window.rog_support) {
+        dots.textContent = ".menu_Tailscale{display:grid;place-items:center}" +
+            ".menu_Tailscale:before{content:'';width:4px;height:4px;border-radius:50%;background:currentColor;color:#f8dcbb;--dim:#f8dcbb99;" +
+            "box-shadow:-6px 0,6px 0,0 6px,-6px -6px var(--dim),0 -6px var(--dim),6px -6px var(--dim),-6px 6px var(--dim),6px 6px var(--dim)}";
+    } else {
+        // Translate the centre dot so the stem shares the middle row's highlight.
+        const tsIcon = '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24">' +
+            '<linearGradient id="a" gradientUnits="userSpaceOnUse" x2="0" y2="24">' +
+            '<stop stop-color="#71e2ff"/><stop offset=".27" stop-color="#afedff"/><stop offset=".55" stop-color="#f4fdff"/>' +
+            '<stop offset=".75" stop-color="#baf0ff"/><stop offset="1" stop-color="#50ddff"/></linearGradient>' +
+            '<g fill="url(#a)">' +
+            '<circle cx="3" cy="3" r="3" opacity=".6"/><circle cx="12" cy="3" r="3" opacity=".6"/><circle cx="21" cy="3" r="3" opacity=".6"/>' +
+            '<circle cx="3" cy="21" r="3" opacity=".6"/><circle cx="21" cy="21" r="3" opacity=".6"/>' +
+            '<circle cx="3" cy="12" r="3"/><circle cx="12" cy="12" r="3"/><circle cx="21" cy="12" r="3"/>' +
+            '<circle cx="12" cy="12" r="3" transform="translate(0 9)"/></g></svg>';
+        dots.textContent = ".menu_Tailscale{background:url(data:image/svg+xml;base64," + btoa(tsIcon) + ") no-repeat center}";
+    }
     document.head.appendChild(dots);
 }
 JS
