@@ -14,7 +14,7 @@
 <script src="/popup.js"></script>
 <script src="/help.js"></script>
 <style>
-#ts {background:#4d595d; padding:14px 10px 22px; width:736px}
+#ts {padding:14px 10px 22px; width:736px}
 #ts .splitLine {margin:10px 0 14px}
 #ts-status {font-weight:bold}
 #ts-status::before {content:""; display:inline-block; width:9px; height:9px; border-radius:50%; background:currentColor; margin-right:7px}
@@ -36,7 +36,7 @@
 #ts-subnets label {display:block; line-height:1.8}
 #ts #ts-enable {margin-left:10px; min-width:80px}
 #ts #ts-restart {margin-left:10px; min-width:145px}
-#ts #ts-apply:disabled {background:#384246; color:#a6afb2; text-shadow:none; cursor:default}
+#ts #ts-apply:disabled {opacity:.5; text-shadow:none; pointer-events:none}
 #ts #ts-route-note:not(:empty), #ts #ts-accept-note:not(:empty) {margin-top:5px; line-height:1.4}
 #ts .credit {margin:16px 5px 0; text-align:right; font-size:12px; color:#bfcacc}
 #ts .credit a {color:inherit; text-decoration:underline}
@@ -50,14 +50,14 @@
     #ts-refresh:disabled svg {animation:ts-refresh-spin .8s linear infinite}
 }
 @keyframes ts-refresh-spin {to {transform:rotate(360deg)}}
-.ts-dialog {box-sizing:border-box; width:440px; max-width:94vw; background:#4d595d; color:white;
-    font:14px/1.45 Arial,sans-serif; border:1px solid #71838a; border-radius:6px; padding:20px}
+.ts-dialog {box-sizing:border-box; width:440px; max-width:94vw; color:white;
+    font:14px/1.45 Arial,sans-serif; border-radius:6px; padding:20px}
 .ts-dialog::backdrop {background:rgba(0,0,0,.55)}
 .ts-dialog h2 {font-size:17px; margin:0 0 14px; text-shadow:1px 1px black}
 .ts-dialog p {margin:10px 0}
 #ts-conflicts {white-space:pre-line}
 #ts #ts-change-storage {border:0; background:none; color:inherit; font:inherit; cursor:pointer; text-decoration:underline; padding:0; margin-left:8px}
-#ts-saved, #ts-conflicts, #ts-migrate code {display:block; background:#303c40; padding:8px 12px; overflow-wrap:anywhere}
+#ts-saved, #ts-conflicts, #ts-migrate code {display:block; padding:8px 12px; overflow-wrap:anywhere}
 #ts-choice label {display:block; font-weight:bold; margin-top:16px; cursor:pointer}
 .ts-dialog .actions {display:flex; justify-content:flex-end; gap:10px; flex-wrap:wrap; margin-top:18px}
 .ts-dialog button:focus-visible {outline:2px solid white}
@@ -160,6 +160,10 @@ async function startRegistration(choice, reviewed) {
         tab.document.title = 'Tailscale registration - Asuswrt-Merlin';
         tab.document.documentElement.lang = 'en';
         tab.document.body.replaceChildren(document.getElementById('ts-wait').content.cloneNode(true));
+        if (window.rog_support) {
+            tab.document.body.className = 'bg ts-rog';
+            tab.document.getElementById('router-logo').src = '/images/New_ui/logo_ROG.png';
+        }
         const model = document.getElementById('modelName_top');
         if (model) tab.document.getElementById('router-model').textContent = model.textContent;
         tab.document.getElementById('close-tab').onclick = () => tab.close();
@@ -536,15 +540,19 @@ function refreshTailscaleStatus(snapshot) {
 <template id="ts-wait">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <link rel="icon" href="/images/favicon.png">
+    <link rel="stylesheet" href="/index_style.css">
     <link rel="stylesheet" href="/form_style.css">
     <style>
-        body {margin:0; background:#21333e; color:white; font:14px Arial,sans-serif}
+        body {margin:0; background-color:#21333e; color:white; font:14px Arial,sans-serif}
         main {max-width:460px; margin:clamp(24px,18vh,160px) auto 0; padding:0 16px}
         header {display:flex; align-items:center; min-height:42px; border-radius:5px 5px 0 0;
             background:#18262e url(/images/New_ui/title_bg.png) -10px -9px no-repeat}
         header img {margin:-9px -95px -3px -10px}
         header span {font-size:18px; font-weight:bold; text-shadow:1px 1px black; overflow-wrap:anywhere}
-        section {padding:20px; background:#4d595d; border-radius:0 0 5px 5px}
+        .ts-rog header {background:#090909}
+        .ts-rog header img {width:42%; height:auto; margin:6px 14px}
+        .ts-rog p::before {border-color:#91071f; border-top-color:white}
+        section {padding:20px; border-radius:0 0 5px 5px}
         h1.formfonttitle {margin:0 0 12px; font-size:17px}
         .splitLine {width:100%}
         p {display:flex; align-items:center; gap:12px; line-height:1.5; margin:18px 0 2px}
@@ -558,8 +566,8 @@ function refreshTailscaleStatus(snapshot) {
         button:focus-visible {outline:2px solid white}
     </style>
     <main>
-        <header><img src="/images/New_ui/asustitle.png" width="218" height="54" alt="ASUS"><span id="router-model"></span></header>
-        <section>
+        <header><img id="router-logo" src="/images/New_ui/asustitle.png" width="218" height="54" alt="ASUS"><span id="router-model"></span></header>
+        <section class="content_bg web_frame">
             <h1 class="formfonttitle">Tailscale registration</h1>
             <div class="splitLine"></div>
             <p id="sign-in-status" role="status">Requesting a sign-in link from Tailscale…</p>
@@ -567,20 +575,20 @@ function refreshTailscaleStatus(snapshot) {
         </section>
     </main>
 </template>
-<dialog class="ts-dialog" id="ts-migrate" aria-labelledby="ts-migrate-title">
+<dialog class="ts-dialog content_bg web_frame" id="ts-migrate" aria-labelledby="ts-migrate-title">
     <h2 id="ts-migrate-title">Change Tailscale storage</h2>
     <p>Connect to the router over SSH from the LAN, not through Tailscale. Run:</p>
-    <code>/jffs/scripts/tailscale-merlin migrate</code>
+    <code class="pop_div_bg">/jffs/scripts/tailscale-merlin migrate</code>
     <p id="ts-migrate-drive"></p>
     <p>Tailscale must be online, paused or awaiting registration. If it can’t connect, pause it before migrating.</p>
     <p>Tailscale will restart briefly. Your registration and settings stay the same.</p>
     <div class="actions"><button type="button" class="button_gen" autofocus onclick="document.getElementById('ts-migrate').close()">Close</button></div>
 </dialog>
-<dialog class="ts-dialog" id="ts-choice" aria-labelledby="ts-choice-title">
+<dialog class="ts-dialog content_bg web_frame" id="ts-choice" aria-labelledby="ts-choice-title">
     <h2 id="ts-choice-title">Register this router with Tailscale?</h2>
     <div id="ts-list">
         <p>Saved route advertisements:</p>
-        <strong id="ts-saved"></strong>
+        <strong id="ts-saved" class="pop_div_bg"></strong>
     </div>
     <label><input id="ts-keep" type="checkbox" autocomplete="off" autofocus> <span id="ts-keep-label">Keep advertised routes</span></label>
     <p id="ts-lan-hint" aria-live="polite"></p>
@@ -593,9 +601,9 @@ function refreshTailscaleStatus(snapshot) {
         <button type="button" class="button_gen" id="ts-confirm">Register</button>
     </div>
 </dialog>
-<dialog class="ts-dialog" id="ts-route-dialog" aria-labelledby="ts-route-title">
+<dialog class="ts-dialog content_bg web_frame" id="ts-route-dialog" aria-labelledby="ts-route-title">
     <h2 id="ts-route-title">You may lose local access to this router</h2>
-    <strong id="ts-conflicts"></strong>
+    <strong id="ts-conflicts" class="pop_div_bg"></strong>
     <p id="ts-possible" hidden>If another Tailscale device advertises the same subnet, this router may send replies through that device instead of your LAN, even if the device is offline.</p>
     <p id="ts-known">With <b>Accept routes</b> enabled, this router may send local traffic through another Tailscale device, even if it’s offline.</p>
     <p>To avoid this, cancel and untick <b>Accept routes</b>.</p>
@@ -614,7 +622,7 @@ function refreshTailscaleStatus(snapshot) {
 <table class="content" align="center" cellpadding="0" cellspacing="0"><tr>
 <td width="17"></td><td valign="top" width="202"><div id="mainMenu"></div><div id="subMenu"></div></td>
 <td valign="top"><div id="tabMenu" class="submenuBlock"></div>
-<div class="FormTitle" id="ts">
+<div class="FormTitle content_bg" id="ts">
     <div class="formfonttitle">
         <span id="ts-snapshot">
             <span id="ts-refresh-note" class="warning" role="status"></span>

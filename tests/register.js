@@ -14,10 +14,10 @@ function mockDocument(fields) {
     const element = () => ({children:[], append(...items) { this.children.push(...items); }, replaceChildren(...items) { this.children = items; }});
     return {createElement:element, getElementById(id) { return fields[id] ??= element(); }};
 }
-async function test(routes, consent, error, blocked = false, subnet = '192.168.1.0/24', lanOnly = false) {
+async function test(routes, consent, error, blocked = false, subnet = '192.168.1.0/24', lanOnly = false, rog = false) {
     const fields = {modelName_top:{textContent:'RT-TEST'}, 'ts-wait':{content:{cloneNode: () => 'template'}}}, requests = [];
     const dialog = fields['ts-choice'] = {open:false, showModal() { this.open = true; }, close() { this.open = false; }};
-    const popup = {'router-model':{}, 'sign-in-status':{}, 'close-tab':{hidden:true}};
+    const popup = {'router-logo':{}, 'router-model':{}, 'sign-in-status':{}, 'close-tab':{hidden:true}};
     const signal = {aborted:false}, opened = [];
     let target, closed = false, polls = 0;
     const tab = {
@@ -29,6 +29,7 @@ async function test(routes, consent, error, blocked = false, subnet = '192.168.1
         URLSearchParams,
         AbortSignal: {timeout(ms) { assert.equal(ms, 35000); return signal; }},
         window: {
+            rog_support:rog ? 1 : 0,
             open(...args) { opened.push(args); return blocked ? null : tab; }
         },
         document:mockDocument(fields),
@@ -87,6 +88,8 @@ async function test(routes, consent, error, blocked = false, subnet = '192.168.1
         assert.match(tab.document.title, /Asuswrt-Merlin/);
         assert.equal(tab.opener, null);
         assert.equal(popup['router-model'].textContent, 'RT-TEST');
+        assert.equal(tab.document.body.className, rog ? 'bg ts-rog' : undefined);
+        assert.equal(popup['router-logo'].src, rog ? '/images/New_ui/logo_ROG.png' : undefined);
     }
     if (error) {
         assert.equal(popup['sign-in-status'].textContent, fields['ts-join-note'].textContent);
@@ -567,6 +570,7 @@ async function testControls() {
     await test(['192.168.1.0/25'], false);
     await test(['192.168.1.0/24', '::/0'], true);
     await test([], false, 'login');
+    await test([], false, 'login', false, lan, false, true);
     await test([], false, 'stall');
     await test([], false, null, true);
 })();
