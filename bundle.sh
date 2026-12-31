@@ -33,7 +33,7 @@ trap '
 cd "$tmp"
 mkdir ui
 HEADER
-for file in tailscale-merlin external.sh flash.sh migrate.sh hooks.sh nvram.sh uninstall.sh ui/ui.sh ui/Tailscale_Merlin.asp; do
+for file in tailscale-merlin external.sh forwarding.sh flash.sh migrate.sh hooks.sh nvram.sh uninstall.sh ui/ui.sh ui/Tailscale_Merlin.asp; do
     echo "cat > $file <<'END_MERLIN_FILE'"
     if [ "$file" = ui/Tailscale_Merlin.asp ]; then
         sed "s|<!--build-version-->| $version|" "$file"
@@ -118,6 +118,7 @@ echo 'Installing the service scripts and Merlin menu...'
 mkdir -p "$scripts"
 mkdir -p "$addon"
 put nvram.sh "$addon/nvram.sh" 600
+put forwarding.sh "$addon/forwarding.sh" 600
 if $external; then
     put external.sh "$addon/external.sh" 600
     if [ -f external ]; then put external "$addon/external" 600; fi

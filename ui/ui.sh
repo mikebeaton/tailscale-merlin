@@ -5,6 +5,7 @@ umask 022
 export PATH=/bin:/sbin:/usr/bin:/usr/sbin
 dir=/jffs/addons/tailscale-merlin
 . "$dir/nvram.sh"
+. "$dir/forwarding.sh"
 external=false
 socket=/var/run/tailscale/tailscaled.sock
 if [ -f "$dir/external" ]; then
@@ -227,7 +228,8 @@ subnet_choices() {
 # Bind a registration choice to the exact list shown, without accepting routes
 # from the browser. The short digest detects a changed list, not authorisation.
 route_prefs() {
-    api prefs | jq -ce 'select(has("AdvertiseRoutes")) |
+    api prefs | jq -ce 'select(has("AdvertiseRoutes") and (.AdvertiseRoutes==null or
+        (.AdvertiseRoutes | type=="array" and all(.[]; type=="string")))) |
         {routes: ((.AdvertiseRoutes // []) | sort), acceptRoutes: .RouteAll}'
 }
 advertised_routes() {
@@ -283,7 +285,9 @@ storage_status() {
 status() {
     read_mode || return 1
     detected=$(detected_subnets) || return 1
-    prefs=$(route_prefs) || prefs='{"routes":[],"acceptRoutes":null}'
+    owned=false
+    if owns_forwarding; then owned=true; fi
+    prefs=$(route_prefs) || { owned=null; prefs='{"routes":[],"acceptRoutes":null}'; }
     routes=$(printf '%s' "$prefs" | jq -c '.routes')
     choices=$(subnet_choices "$routes" "$detected") || return 1
     # Table 52 precedes the main table. A peer can become primary after Apply,
@@ -316,8 +320,11 @@ status() {
             v4= v6= tunnel_routes='[]' tunnel6=netstack
         fi
     fi
+    live_off=false
+    if can_disable_live; then live_off=true; fi
     # Escape markup in health messages before serving the JSON as an ASP file.
-    printf '%s' "$snapshot" | jq -re --argjson info "$info" --argjson warning "${1:-null}" --argjson choices "$choices" --arg choiceKey "$(route_key "$choices")" --arg v4 "$v4" --arg v6 "$v6" \
+    printf '%s' "$snapshot" | jq -re --argjson owned "$owned" --argjson liveOff "$live_off" --arg forwardError "${forward_error:-}" \
+        --argjson info "$info" --argjson warning "${1:-null}" --argjson choices "$choices" --arg choiceKey "$(route_key "$choices")" --arg v4 "$v4" --arg v6 "$v6" \
         --arg bits "$(cat /var/run/tailscale-merlin/bits 2>/dev/null || :)" --arg storage "$(storage_status)" --arg migrationTarget "$(migration_target 2>/dev/null || :)" --argjson tunnelRoutes "$tunnel_routes" \
         --argjson checked "$(file_time /jffs/tailscale/last-check)" --argjson updated "$(file_time /jffs/tailscale/current)" \
         --arg tunnel6 "$tunnel6" --argjson bridge "$bridge" \
@@ -344,6 +351,8 @@ status() {
          unapproved: (if $s.BackendState == "Running" and $s.Self.Online == true and
              ($s.Self.AllowedIPs | type == "array" and length > 0)
              then ([$choices[] | select(.selected) | .cidr] - $s.Self.AllowedIPs) else null end),
+         forwardingOwned: $owned, forwardingCanDisable: $liveOff,
+         forwardingError: $forwardError,
          forwardingDisabled: [
              if $v4 == "0" and any($routes[]; contains(":") | not) then "IPv4" else empty end,
              if $v6 == "0" and any($routes[]; contains(":")) then "IPv6" else empty end
@@ -352,10 +361,14 @@ status() {
     mv "$web/tailscale-merlin.$$.asp" "$web/tailscale-merlin.asp"
 }
 
-enable_forwarding() {
-    if [ "$(cat /proc/sys/net/ipv4/ip_forward)" = 0 ]; then
-        echo 1 > /proc/sys/net/ipv4/ip_forward || exit 1
-        touch "$run/forwarding"
+# Leave existing live forwarding alone. Only a previous version of our own
+# service can have left the legacy per-boot marker behind.
+request_forwarding() {
+    if enable_forwarding; then
+        if ! $external; then rm -f "$run/forwarding" /jffs/tailscale/forward-lan; fi
+    else
+        forward_error='Could not enable persistent IPv4 forwarding. Check init-start.'
+        logger -t tailscale-merlin "$forward_error"
     fi
 }
 
@@ -364,6 +377,7 @@ enable_forwarding() {
 has_ipv4_subnet() {
     printf '%s' "$1" | jq -e 'any(.[]; . != "0.0.0.0/0" and (contains(":") | not))' >/dev/null
 }
+# Upgrade a previously saved request once, after verifying the advertisements.
 restore_forwarding() {
     run=/var/run/tailscale-merlin
     wait_for_daemon || exit 1
@@ -371,38 +385,45 @@ restore_forwarding() {
     flock -x 7
     if [ -f /jffs/tailscale/forward-lan ]; then
         routes=$(advertised_routes) || exit 1
-        if has_ipv4_subnet "$routes"; then enable_forwarding; fi
+        if has_ipv4_subnet "$routes"; then request_forwarding; else rm -f /jffs/tailscale/forward-lan; fi
     fi
     status
 }
-# Manual repair for this boot only, bound to the advertisements on screen.
+
+# Manual repair is bound to the advertisements on screen and the live mode.
 forward() {
     run=/var/run/tailscale-merlin
     exec 7>"$run/route.lock"
     flock -x 7
-    api 'status?peers=false' | jq -e '.BackendState=="Running"' >/dev/null || exit 1
+    api 'status?peers=false' | jq -e --argjson external "$external" '
+        .BackendState=="Running" and ($external==false or .TUN==true)' >/dev/null || exit 1
     routes=$(advertised_routes) || exit 1
     has_ipv4_subnet "$routes" && [ "$1" = "$(route_key "$routes")" ] || exit 1
-    enable_forwarding
+    request_forwarding
     status
 }
 
-# Merlin can depend on forwarding even if we switched it on first. Only undo
-# our own change in Access Point or Media Bridge mode, never in Router mode.
-release_forwarding() {
-    if $external; then return; fi
-    rm -f /jffs/tailscale/forward-lan
-    [ -f "$run/forwarding" ] || return 0
-    read_mode || return 0
-    case $sw_mode:$wlc_psta in
-        3:0|3:1)
-            # A remaining IPv4 exit-node route also needs forwarding.
-            routes=$(advertised_routes) || return 0
-            if printf '%s' "$routes" | jq -e 'all(.[]; contains(":"))' >/dev/null; then
-                echo 0 > /proc/sys/net/ipv4/ip_forward
-                rm -f "$run/forwarding"
-            fi;;
-    esac
+# Recheck under route.lock before applying a WebUI or uninstall decision.
+can_remove() {
+    owns_forwarding || return 1
+    routes=$(advertised_routes) || return 1
+    printf '%s' "$routes" | jq -e 'all(.[]; contains(":") and . != "::/0")' >/dev/null
+}
+# Wireless Router mode supplies its own forwarding. Drop our redundant
+# command after a successful withdrawal, even if the browser disconnects.
+after_withdrawal() {
+    if ! $external; then rm -f /jffs/tailscale/forward-lan; fi
+    if can_remove && read_mode && [ "$sw_mode" = 1 ]; then
+        edit_forwarding remove || forward_error='Could not remove the redundant IPv4 forwarding command. Check init-start.'
+    fi
+}
+unforward() {
+    exec 7>/var/run/tailscale-merlin/route.lock
+    flock -x 7
+    if ! can_remove || ! remove_forwarding confirmed; then
+        forward_error='Could not safely remove IPv4 forwarding. Check the advertised routes and init-start.'
+    fi
+    status
 }
 
 # A backup can be absent from peers’ AllowedIPs even when online and approved.
@@ -428,7 +449,8 @@ route() {
     run=/var/run/tailscale-merlin
     exec 7>"$run/route.lock"
     flock -x 7
-    live=$(api 'status?peers=false' | jq -er 'select(.BackendState=="Running") |
+    live=$(api 'status?peers=false' | jq -er --argjson external "$external" '
+        select(.BackendState=="Running" and ($external==false or (.TUN|type)=="boolean")) |
         if .TUN==false then "userspace" else "kernel" end') || exit 1
     request=$1
     # A request ID distinguishes this response from an earlier cancelled Apply.
@@ -482,22 +504,20 @@ route() {
             status "$(jq -cn --arg action "start_tailscaleroutes_$action" '{action:$action,failed:true}')"
             exit 1
         fi
-        status
-        return
+    else
+        case $accept in
+            1) set -- "$@" --accept-routes=true;;
+            0) set -- "$@" --accept-routes=false;;
+        esac
+        /jffs/scripts/tailscale-merlin cli set "$@" || exit 1
     fi
-    case $accept in
-        1) set -- "$@" --accept-routes=true;;
-        0) set -- "$@" --accept-routes=false;;
-    esac
-    /jffs/scripts/tailscale-merlin cli set "$@" || exit 1
     if [ "$request" != "$accept" ]; then
-        # Only a newly ticked IPv4 subnet requests forwarding. Editing IPv6 or
-        # withdrawing one route must not take over CLI-managed advertisements.
-        if printf '%s' "$selected" | jq -e 'any(.[]; (.selected | not) and (.cidr | contains(":") | not))' >/dev/null; then
-            [ -f /jffs/tailscale/forward-lan ] || touch /jffs/tailscale/forward-lan
-            enable_forwarding
-        elif ! printf '%s' "$selected" | jq -e 'any(.[]; .cidr | contains(":") | not)' >/dev/null; then
-            release_forwarding
+        # Only an explicit new IPv4 selection requests forwarding. Withdrawing
+        # a route never disables forwarding without separate confirmation.
+        if [ "$live" = kernel ] && printf '%s' "$selected" | jq -e 'any(.[]; (.selected | not) and (.cidr | contains(":") | not))' >/dev/null; then
+            request_forwarding
+        elif has_ipv4_subnet "$routes" && printf '%s' "$selected" | jq -e 'all(.[]; .cidr | contains(":"))' >/dev/null; then
+            after_withdrawal
         fi
     fi
     status
@@ -571,7 +591,7 @@ logout() {
         exit 1
     fi
     rm -f "$web/tailscale-register.asp"
-    release_forwarding
+    after_withdrawal
     status
 }
 
@@ -641,9 +661,7 @@ setup() {
         /jffs/scripts/tailscale-merlin cli set "$@" >/dev/null 2>&1 || registration_error prefs
     fi
     [ "$(advertised_routes)" = "$routes" ] || registration_error prefs
-    if [ "$routes" = '[]' ]; then
-        release_forwarding
-    fi
+    case $request in c*) after_withdrawal;; esac
     flock -u 8
     interactive_login || registration_error login
     status
@@ -678,19 +696,24 @@ setup() {
 }
 
 if $external; then
-    case ${1:-} in forward|restart|restore) exit 1;; esac
+    case ${1:-} in restart|restore) exit 1;; esac
 fi
 case ${1:-} in
     forward) forward "$2";;
+    unforward) unforward;;
+    can-remove) can_remove;;
     route) route "$2";;
     setup) setup "$2";;
     restart) restart;;
     pause|resume) connection "$1";;
     logout) logout;;
-    ready) wait_for_daemon; status;;
+    ready)
+        # An in-place upgrade may reuse a running daemon without calling launch.
+        if ! $external && [ -f /jffs/tailscale/forward-lan ]; then restore_forwarding
+        else wait_for_daemon; status; fi;;
     restore) restore_forwarding;;
     boot) register; status;;
     remove-menu) remove_menu "$2";;
     status) status;;
-    *) echo "Usage: $0 boot|ready|restore|setup|pause|resume|restart|logout|status|forward digest|route accept[_digest_bits]" >&2; exit 1;;
+    *) echo "Usage: $0 boot|ready|restore|setup|pause|resume|restart|logout|status|forward digest|unforward|route accept[_digest_bits]" >&2; exit 1;;
 esac

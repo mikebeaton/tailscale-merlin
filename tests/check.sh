@@ -1,7 +1,7 @@
 #!/bin/sh
 # Run in the repository root. Never touch a real service, router or account.
 set -eu
-for file in bundle.sh install.sh tailscale-merlin external.sh flash.sh migrate.sh hooks.sh nvram.sh uninstall.sh ui/ui.sh; do sh -n "$file"; done
+for file in bundle.sh install.sh tailscale-merlin external.sh forwarding.sh flash.sh migrate.sh hooks.sh nvram.sh uninstall.sh ui/ui.sh; do sh -n "$file"; done
 ./bundle.sh | cmp - install.sh
 sed -n '/^<script>$/,/^<\/script>$/p' ui/Tailscale_Merlin.asp | sed '1d;$d' | node --check
 node tests/register.js
@@ -17,7 +17,7 @@ trap 'rm -rf "$t"' EXIT
 mkdir -p "$t/payload/ui"
 sed -n '/^cat > tailscale-merlin /,/^# Check for conflicts/p' install.sh > "$t/extract"
 (cd "$t/payload" && sh "$t/extract")
-for file in tailscale-merlin external.sh flash.sh migrate.sh hooks.sh nvram.sh uninstall.sh ui/ui.sh; do cmp "$file" "$t/payload/$file"; done
+for file in tailscale-merlin external.sh forwarding.sh flash.sh migrate.sh hooks.sh nvram.sh uninstall.sh ui/ui.sh; do cmp "$file" "$t/payload/$file"; done
 page=ui/Tailscale_Merlin.asp
 version=${RELEASE_TAG:-}
 if [ -z "$version" ]; then
@@ -57,9 +57,11 @@ fi
 MOCK
 chmod +x "$t/bin/service"
 export T=$t
+sed -e 's@/jffs/scripts/init-start@$T/init-start@g' -e 's@/proc/sys/net/ipv4/ip_forward@$T/ip_forward@g' forwarding.sh > "$t/forwarding.sh"
 sed -e 's@/jffs/scripts/tailscale-merlin@$T/bin/service@g' \
     -e 's@/var/run/tailscale-merlin@$T/run@g' -e 's@/www/user@$T/web@g' \
-    -e 's@/jffs/tailscale/@$T/@g' -e 's@/proc/sys/net/ipv4/ip_forward@$T/ipv4@g' \
+    -e 's@"$dir/forwarding.sh"@"$T/forwarding.sh"@' \
+    -e 's@/jffs/tailscale/@$T/@g' -e 's@/proc/sys/net/ipv4/ip_forward@$T/ip_forward@g' \
     -e 's@/proc/sys/net/ipv6/conf/@$T/conf/@g' \
     -e 's|^dir=/jffs/addons/tailscale-merlin$|dir=.|' \
     -e '/^case ${1:-} in/,$d' ui/ui.sh > "$t/test"
@@ -68,7 +70,7 @@ nvram() {
     if [ "$2" = "${FAIL_KEY:-}" ]; then echo 1; return 1; fi
     case $2 in sw_mode) echo "${MODE:-3}";; wlc_psta) echo "${PSTA:-1}";; lan_ifname) echo br0;; wan0_ifname) echo eth0;; sr_enable_x) echo 1;; sr_rulelist) echo "${RULES:-}";; esac; }
 logger() { :; }
-echo 0 > "$T/ipv4"
+echo 0 > "$T/ip_forward"
 ip() {
     if [ "${5:-}" = 52 ]; then
         [ "$1" = -4 ] && [ -f "$T/table52" ] && cat "$T/table52"
@@ -145,13 +147,15 @@ if (FAIL_KEY=lan_ifname; route 1) 2> "$T/err"; then exit 1; fi
 grep -Fq 'NVRAM read failed: lan_ifname' "$T/err"
 [ "$(wc -l < "$T/calls")" -eq 2 ]
 # Mode 3 alone is not sufficient evidence to turn forwarding off.
-touch "$T/run/forwarding"
-echo 1 > "$T/ipv4"
-(run=$T/run; FAIL_KEY=wlc_psta; release_forwarding) 2> "$T/err"
+edit_forwarding add
+echo 1 > "$T/ip_forward"
+if (FAIL_KEY=wlc_psta; remove_forwarding confirmed) 2> "$T/err"; then exit 1; fi
 grep -Fq 'NVRAM read failed: wlc_psta' "$T/err"
-[ -f "$T/run/forwarding" ] && [ "$(cat "$T/ipv4")" = 1 ] || exit 1
-rm "$T/run/forwarding"
-echo 0 > "$T/ipv4"
+if (MODE=2; remove_forwarding confirmed) || (MODE=3; PSTA=2; remove_forwarding confirmed); then exit 1; fi
+if (MODE=3; PSTA=0; remove_forwarding automatic); then exit 1; fi
+owns_forwarding && [ "$(cat "$ip_forward")" = 1 ] || exit 1
+rm "$startup"
+echo 0 > "$T/ip_forward"
 route "k_$(choice_key)_1"
 grep -Fxq 'cli set --advertise-routes=192.168.4.0/23' "$T/calls"
 echo '{"AdvertiseRoutes":["192.168.4.0/23","10.1.0.0/16","::/0","0.0.0.0/0"]}' > "$T/prefs"
@@ -241,57 +245,107 @@ NET
     [ "$(route_conflicts "$choices" 10 k)" = '[]' ]
     route_conflicts "$choices" 00 1 | jq -e 'length==1 and .[0].cidr=="192.168.4.0/23"' >/dev/null
 )
-# Manual AP repair: bind to all current advertisements, not the LAN.
-(
+# Manual repair in either installation is bound to the live advertisements.
+for installation in true false; do (
+    external=$installation
     PSTA=0
-    rm -f "$T/run/forwarding" "$T/forward-lan"
-    echo 0 > "$T/ipv4"
+    if $external; then external_status() { echo '{}'; }; fi
+    rm -f "$startup"
+    echo 0 > "$ip_forward"
     echo '{"AdvertiseRoutes":["10.0.0.0/8"]}' > "$T/prefs"
     id=$(route_key "$(advertised_routes)")
+    echo '{"BackendState":"Running","TUN":true}' > "$T/health"
     if (forward bad); then exit 1; fi
     echo '{"AdvertiseRoutes":null}' > "$T/prefs"
     if (forward "$id"); then exit 1; fi
-    [ "$(cat "$T/ipv4")" = 0 ]
     echo '{"AdvertiseRoutes":["10.0.0.0/8"]}' > "$T/prefs"
-    echo 1 > "$T/ipv4"
+    if $external; then
+        echo '{"BackendState":"Running","TUN":false}' > "$T/health"
+        if (forward "$id"); then exit 1; fi
+        echo '{"BackendState":"Running","TUN":true}' > "$T/health"
+    fi
+    [ "$(cat "$ip_forward")" = 0 ]
+    echo 1 > "$ip_forward"
     (forward "$id")
-    [ ! -e "$T/run/forwarding" ]
-    echo 0 > "$T/ipv4"
+    [ ! -e "$startup" ]
+    echo 0 > "$ip_forward"
     (forward "$id")
-    [ "$(cat "$T/ipv4")" = 1 ] && [ -f "$T/run/forwarding" ] && [ ! -e "$T/forward-lan" ] || exit 1
-    jq -e '.forwardingDisabled == []' "$web/tailscale-merlin.asp" >/dev/null
-    rm "$T/run/forwarding"
-    echo 0 > "$T/ipv4"
-)
-# Enable on explicit IPv4 selection, restore across a LAN change, never turn
-# off forwarding in Router mode, even if we were first to enable it.
+    owns_forwarding && [ "$(cat "$ip_forward")" = 1 ] && [ ! -e "$T/forward-lan" ] || exit 1
+    jq -e '.forwardingOwned and .forwardingCanDisable and .forwardingDisabled == []' "$web/tailscale-merlin.asp" >/dev/null
+    # A competing command, link or unknown hook is never overwritten or owned.
+    echo "$forward_cmd" >> "$startup"
+    if owns_forwarding || remove_forwarding confirmed; then exit 1; fi
+    rm "$startup"
+    ln -s "$T/prefs" "$startup"
+    if edit_forwarding add; then exit 1; fi
+    rm "$startup"
+    # TAILMON's literal command needs no changes, even if disabled this boot.
+    printf '#!/bin/sh\n%s\n' "$forward_cmd" > "$startup"
+    chmod 750 "$startup"
+    cp "$startup" "$T/original"
+    echo 0 > "$ip_forward"
+    (forward "$id")
+    cmp "$T/original" "$startup"
+    if owns_forwarding; then exit 1; fi
+    [ "$(cat "$ip_forward")" = 1 ]
+    rm "$startup" "$T/health"
+); done
+# Explicit selection persists. Withdrawal alone never turns forwarding off.
 for MODE in 1 3; do
     PSTA=0
-    rm -f "$T/run/forwarding" "$T/forward-lan"
-    echo 0 > "$T/ipv4"
+    echo 0 > "$ip_forward"
     echo '{"AdvertiseRoutes":null}' > "$T/prefs"
     touch "$T/refuse"
     if (route "k_$(choice_key)_1"); then exit 1; fi
     rm "$T/refuse"
-    [ ! -e "$T/forward-lan" ] && [ "$(cat "$T/ipv4")" = 0 ] || exit 1
+    [ ! -e "$startup" ] && [ "$(cat "$ip_forward")" = 0 ] || exit 1
+    if [ "$MODE" = 1 ]; then
+        printf '#!/bin/sh\nexit 0\n' > "$startup"
+        chmod 750 "$startup"
+        cp "$startup" "$T/original"
+    fi
     (route "k_$(choice_key)_1")
-    [ -f "$T/forward-lan" ] && [ -f "$T/run/forwarding" ] && [ "$(cat "$T/ipv4")" = 1 ] || exit 1
-    rm "$T/run/forwarding"
-    echo 0 > "$T/ipv4"
-    echo '{"AdvertiseRoutes":["::/0","0.0.0.0/0","fdab::/64"]}' > "$T/prefs"
-    (restore_forwarding)
-    [ "$(cat "$T/ipv4")" = 0 ]
-    echo '{"AdvertiseRoutes":["10.0.0.0/8"]}' > "$T/prefs"
-    (restore_forwarding)
-    [ -f "$T/run/forwarding" ] && [ "$(cat "$T/ipv4")" = 1 ] || exit 1
-    (route "k_$(choice_key)_00")
-    [ ! -e "$T/forward-lan" ]
-    if [ "$MODE" = 1 ]; then [ "$(cat "$T/ipv4")" = 1 ]; else [ "$(cat "$T/ipv4")" = 0 ]; fi
+    owns_forwarding && [ "$(cat "$ip_forward")" = 1 ] || exit 1
+    echo 0 > "$ip_forward"
+    "$startup"
+    [ "$(cat "$ip_forward")" = 1 ]
+    # An exit node still needs forwarding after its last subnet is withdrawn.
+    echo '{"AdvertiseRoutes":["192.168.4.0/23","0.0.0.0/0","::/0"]}' > "$T/prefs"
+    (route "k_$(choice_key)_0")
+    owns_forwarding && [ "$(cat "$ip_forward")" = 1 ] || exit 1
+    echo '{"AdvertiseRoutes":["192.168.4.0/23"]}' > "$T/prefs"
+    (route "k_$(choice_key)_0")
+    [ "$(cat "$ip_forward")" = 1 ]
+    if [ "$MODE" = 1 ]; then
+        # Wireless Router: no second action. Keep live forwarding and other hooks.
+        cmp "$T/original" "$startup"
+        [ "$(ls -ld "$startup" | cut -c1-10)" = '-rwxr-x---' ]
+        jq -e '(.forwardingOwned or .forwardingCanDisable) | not' "$web/tailscale-merlin.asp" >/dev/null
+        rm "$startup"
+        continue
+    fi
+    owns_forwarding
+    for stale in '["::/0"]' '["0.0.0.0/0"]' '["10.0.0.0/8"]' 'false'; do
+        echo "{\"AdvertiseRoutes\":$stale}" > "$T/prefs"
+        (unforward)
+        owns_forwarding && [ "$(cat "$ip_forward")" = 1 ] || exit 1
+        jq -e '.forwardingError != ""' "$web/tailscale-merlin.asp" >/dev/null
+    done
+    echo '{"AdvertiseRoutes":["fdab::/64"]}' > "$T/prefs"
+    (unforward)
+    [ "$(cat "$ip_forward")" = 0 ] && [ ! -e "$startup" ] || exit 1
 done
 unset MODE PSTA
-echo '{"AdvertiseRoutes":["192.168.4.0/23"]}' > "$T/prefs"
+# Upgrade a pre-1.9 preference only while an IPv4 subnet is still advertised.
+touch "$T/forward-lan"
+echo '{"AdvertiseRoutes":["::/0","0.0.0.0/0","fdab::/64"]}' > "$T/prefs"
 (restore_forwarding)
-[ "$(cat "$T/ipv4")" = 0 ]
+[ ! -e "$startup" ] && [ ! -e "$T/forward-lan" ] || exit 1
+echo '{"AdvertiseRoutes":["192.168.4.0/23"]}' > "$T/prefs"
+touch "$T/forward-lan" "$T/run/forwarding"
+echo 1 > "$ip_forward"
+(restore_forwarding)
+owns_forwarding && [ ! -e "$T/forward-lan" ] && [ ! -e "$T/run/forwarding" ] || exit 1
 # Accepting peer routes and pausing must preserve our own advertisements.
 (route 1)
 grep -Fxq 'cli set --accept-routes=true' "$T/calls"
@@ -371,18 +425,18 @@ status
 jq -e '.warnings == ["First warning","<%test%> [sign-in link]"]' "$web/tailscale-merlin.asp" >/dev/null
 if grep -Eq 'test-only|<%' "$web/tailscale-merlin.asp"; then exit 1; fi
 rm "$T/health"
-# Failure leaves forwarding alone. Successful logout releases only our own change.
+# In AP mode Unregister leaves forwarding for a separate confirmation.
 echo '{"AdvertiseRoutes":["192.168.4.0/23"]}' > "$T/prefs"
 touch "$T/refuse" "$T/forward-lan" "$T/run/forwarding"
-echo 1 > "$T/ipv4"
+echo 1 > "$T/ip_forward"
 if (logout); then exit 1; fi
-[ "$(cat "$T/ipv4")" = 1 ]
+[ "$(cat "$T/ip_forward")" = 1 ]
 [ -e "$T/forward-lan" ]
 jq -e '.routes == ["192.168.4.0/23"]' "$web/tailscale-merlin.asp" >/dev/null
 rm "$T/refuse"
 (logout)
 grep -Fxq 'cli logout' "$T/calls"
-[ "$(cat "$T/ipv4")" = 0 ]
+owns_forwarding && [ "$(cat "$ip_forward")" = 1 ] || exit 1
 [ ! -e "$T/forward-lan" ]
 jq -e '.state == "NeedsLogin" and .routes == []' "$web/tailscale-merlin.asp" >/dev/null
 if (logout); then exit 1; fi
@@ -394,7 +448,7 @@ echo NeedsLogin > "$T/state"
 echo '{"BackendState":"NeedsLogin","HaveNodeKey":true}' > "$T/health"
 echo '{"AdvertiseRoutes":["192.168.1.0/24","10.0.0.0/8","::/0","0.0.0.0/0"],"LoggedOut":false,"Hostname":"keep"}' > "$T/prefs"
 touch "$T/forward-lan" "$T/run/forwarding"
-echo 1 > "$T/ipv4"
+echo 1 > "$T/ip_forward"
 : > "$T/calls"
 if (setup n3); then exit 1; fi
 jq -e '.error == "confirm" and .request == "n3"' "$web/tailscale-register.asp" >/dev/null
@@ -410,7 +464,7 @@ jq -e --arg req "c4_$id" '. == {request:$req,error:"prefs"}' "$web/tailscale-reg
 rm "$T/refuse"
 touch "$T/keep"
 if (setup "c5_$id"); then exit 1; fi
-[ -e "$T/forward-lan" ] && [ "$(cat "$T/ipv4")" = 1 ] || exit 1
+[ -e "$T/forward-lan" ] && [ "$(cat "$T/ip_forward")" = 1 ] || exit 1
 if grep -Fxq login "$T/calls"; then exit 1; fi
 rm "$T/keep" "$T/health"
 # Keep preserves the full saved list and both forwarding markers, including
@@ -427,17 +481,25 @@ grep -Fxq 'cli set --accept-dns=false --auto-update=false' "$T/calls"
 jq -e --arg key "$id" '.routeKey==$key' "$T/link" >/dev/null
 jq -e --arg key "$id" '.state=="Running" and .routeKey==$key and (.routes|length)==4' "$web/tailscale-merlin.asp" >/dev/null
 cmp "$T/prefs" "$T/preserved"
-[ -e "$T/forward-lan" ] && [ -e "$T/run/forwarding" ] && [ "$(cat "$T/ipv4")" = 1 ] || exit 1
+[ -e "$T/forward-lan" ] && [ -e "$T/run/forwarding" ] && [ "$(cat "$T/ip_forward")" = 1 ] || exit 1
 rm "$T/preserved"
 echo NeedsLogin > "$T/state"
 : > "$T/calls"
 (setup "c6_$id")
 jq -e '.state == "Running" and .routes == []' "$web/tailscale-merlin.asp" >/dev/null
 jq -e '.Hostname == "keep"' "$T/prefs" >/dev/null
-[ ! -e "$T/forward-lan" ] && [ "$(cat "$T/ipv4")" = 0 ] || exit 1
+[ ! -e "$T/forward-lan" ] && [ "$(cat "$ip_forward")" = 1 ] || exit 1
+(PSTA=1; unforward)
+[ ! -e "$startup" ] && [ "$(cat "$ip_forward")" = 0 ] || exit 1
 [ "$(grep -cx login "$T/calls")" = 1 ]
+# Unregister in Wireless Router mode silently cleans up our command only.
+edit_forwarding add
+echo 1 > "$ip_forward"
+(MODE=1; logout)
+[ ! -e "$startup" ] && [ "$(cat "$ip_forward")" = 1 ] || exit 1
+(setup n9)
 # Existing forwarding is not ours to disable. A failed login is safe to retry.
-echo 1 > "$T/ipv4"
+echo 1 > "$T/ip_forward"
 (logout)
 touch "$T/no-login"
 if (setup n7); then exit 1; fi
@@ -445,7 +507,7 @@ jq -e '. == {request:"n7",error:"login"}' "$web/tailscale-register.asp" >/dev/nu
 rm "$T/no-login"
 (setup n8)
 [ ! -e "$web/tailscale-register.asp" ]
-[ "$(cat "$T/ipv4")" = 1 ]
+[ "$(cat "$T/ip_forward")" = 1 ]
 MOCK
 bash "$t/test"
 

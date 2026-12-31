@@ -24,7 +24,11 @@ case ${0##*/} in
     pidof) cat "$ROOT/pids" 2>/dev/null || exit 1;;
     mount) ln -f "$3" "$4" && echo "tmpfs $4 tmpfs rw" >> "$ROOT/proc/mounts";;
     umount) rm "$1" && cp "$ROOT/stock" "$1" && sed '/menuTree/d' "$ROOT/proc/mounts" > "$ROOT/new" && mv "$ROOT/new" "$ROOT/proc/mounts";;
-    curl) echo '{"BackendState":"Running","AdvertiseRoutes":[],"RouteAll":false,"TUN":true,"Version":"1.2.3"}';;
+    curl) if [ -e "$ROOT/active-route" ]; then
+            echo '{"BackendState":"Running","AdvertiseRoutes":["10.0.0.0/8"],"RouteAll":false,"TUN":true,"Version":"1.2.3"}'
+            exit
+        fi
+        echo '{"BackendState":"Running","AdvertiseRoutes":[],"RouteAll":false,"TUN":true,"Version":"1.2.3"}';;
     cru) echo "$*" >> "$ROOT/jobs";;
     flock|logger|ip) :;;
     *) exit 1;;
@@ -220,7 +224,11 @@ run=$root/var/run/tailscale-merlin
 forward=$root/proc/sys/net/ipv4/ip_forward
 mkdir -p "${forward%/*}"
 echo 1 > "$forward"
-touch "$run/forwarding"
+owned_startup() {
+    printf '#!/bin/sh\n# Created by tailscale-merlin\necho 1 > %s # tailscale-merlin\n' "$forward" > "$scripts/init-start"
+    chmod 755 "$scripts/init-start"
+}
+owned_startup
 printf 'Y\n\n' > "$root/dev/tty"
 "$addon/uninstall.sh" > "$root/out"
 grep -Fxq "Left unrecognised files in $state for you to review." "$root/out"
@@ -229,7 +237,7 @@ cmp "$root/expected" "$menu"
 cmp "$root/expected" "$root/tmp/menuTree.js"
 [ "$(cat "$forward")" = 0 ]
 [ -L "$state/profile-data/dead" ]
-for f in "$profile" "$state/dns-cache" "$state/files/empty" "$run/forwarding" "$service" "$addon" "$base/a" "$base/b" "$state/current" "$state/last-check" "$state/tailscaled.state" \
+for f in "$profile" "$state/dns-cache" "$state/files/empty" "$run/forwarding" "$scripts/init-start" "$service" "$addon" "$base/a" "$base/b" "$state/current" "$state/last-check" "$state/tailscaled.state" \
          "$web/Tailscale_Merlin.asp" "$web/tailscale-merlin.asp" "$scripts/services-start" \
          "$scripts/services-stop" "$scripts/service-event-end"; do
     [ ! -e "$f" ] && [ ! -L "$f" ] || exit 1
@@ -243,21 +251,27 @@ if grep -q '^a TailscaleStatus ' "$root/jobs"; then exit 1; fi
 grep -Fxq "a TailscaleLog * * * * * $service rotate-log" "$root/jobs"
 grep -Fxq 'd TailscaleLog' "$root/jobs"
 grep -Fxq 'd TailscaleUpdate' "$root/jobs"
-# Declining forwarding cleanup still uninstalls. No question for a router
-# outside AP and Media Bridge modes, or if forwarding was already on before us.
-for scenario in keep router unmarked; do
+# Keeping our command, removing it in Router mode, and respecting TAILMON.
+for scenario in keep unknown router unmarked; do
     seed
     install_test
     echo 1 > "$forward"
     echo y > "$root/dev/tty"
     export MODE=3
     case $scenario in
-        keep) export PSTA=0; touch "$run/forwarding"; echo n >> "$root/dev/tty";;
-        router) touch "$run/forwarding"; MODE=1;;
+        keep) export PSTA=0; owned_startup; echo n >> "$root/dev/tty";;
+        unknown) MODE=2; owned_startup;;
+        router) MODE=1; owned_startup;;
+        unmarked) printf '#!/bin/sh\necho 1 > %s\n' "$forward" > "$scripts/init-start";;
     esac
     "$service" uninstall > "$root/out"
-    if [ "$scenario" = keep ]; then grep -Fq '[Y/n]' "$root/out"; fi
-    [ ! -e "$service" ] && [ ! -e "$run/forwarding" ] && [ "$(cat "$forward")" = 1 ] || exit 1
+    case $scenario in
+        keep) grep -Fq '[Y/n]' "$root/out"; grep -Fq '# tailscale-merlin' "$scripts/init-start";;
+        unknown) grep -Fq '# tailscale-merlin' "$scripts/init-start";;
+        router) [ ! -e "$scripts/init-start" ];;
+        unmarked) grep -Fxq "echo 1 > $forward" "$scripts/init-start";;
+    esac
+    [ ! -e "$service" ] && [ "$(cat "$forward")" = 1 ] || exit 1
 done
 [ ! -e "$root/wrong-shell" ]
 
@@ -288,7 +302,7 @@ jq -e '.external and .networking=="Kernel" and .storage=="Existing installation"
 for op in update start stop restart migrate repair cli; do
     if "$service" "$op" 2> "$root/err"; then exit 1; fi
 done
-for op in forward restore restart; do
+for op in restore restart; do
     if "$addon/ui.sh" "$op" 2> "$root/err"; then exit 1; fi
 done
 rm "$root/pids"
@@ -311,8 +325,29 @@ ln "$root/opt/bin/tailscaled" "$root/proc/42/exe"
 install_test
 [ "$(cat "$addon/external")" = entware ]
 jq -e '.storage=="Entware"' "$web/tailscale-merlin.asp" >/dev/null
+# An external daemon survives uninstall. Preserve its forwarding even when
+# we created the command, unless we can confirm it has no IPv4 routes.
+owned_startup
+touch "$root/active-route"
+"$service" uninstall > "$root/out"
+[ -e "$scripts/init-start" ] && [ "$(cat "$forward")" = 1 ] || exit 1
+rm "$root/active-route"
+install_test
+MODE=1 "$service" uninstall > "$root/out"
+[ ! -e "$scripts/init-start" ] && [ "$(cat "$forward")" = 1 ] || exit 1
+install_test
+owned_startup
+printf 'y\n\n' > "$root/dev/tty"
+"$service" uninstall > "$root/out"
+grep -Fq '[Y/n]' "$root/out"
+[ "$(cat "$forward")" = 0 ] && [ ! -e "$scripts/init-start" ] || exit 1
+install_test
+owned_startup
+echo 1 > "$forward"
+echo y > "$root/dev/tty"
 rm "$root/proc/42/exe"
 "$addon/ui.sh" status
 jq -e '.external and .state=="Unavailable"' "$web/tailscale-merlin.asp" >/dev/null
 "$service" uninstall > "$root/out"
 [ -e "$root/opt/bin/tailscaled" ]
+[ -e "$scripts/init-start" ] && [ "$(cat "$forward")" = 1 ] || exit 1

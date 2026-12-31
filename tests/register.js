@@ -403,6 +403,52 @@ async function testRouting() {
     await ctx.refreshTailscaleStatus({...data, state:'NoState', online:false});
     assert(!pause.hidden && pause.value === 'Pause' && fields['ts-unregister'].hidden);
 }
+async function testForwarding() {
+    assert.match(page, /autofocus id="ts-remove-forwarding">Remove/);
+    for (const scenario of ['withdraw','keep','exit','unowned','failed','unregister','router','unknown']) {
+        const {ctx, fields, data, box} = await reload(null, [lanCIDR]);
+        const dialog = fields['ts-forward-dialog'] = {open:false, showModal(){ this.open = true; }, close(){ this.open = false; }};
+        const actions = [], fetch = ctx.fetch;
+        Object.assign(data, {state:'Running', acceptRoutes:false, external:true, networking:'Kernel',
+            forwardingOwned:scenario !== 'unowned', forwardingCanDisable:!['router','unknown'].includes(scenario), forwardingDisabled:['IPv4']});
+        await ctx.refreshTailscaleStatus({...data, networking:'Userspace'});
+        assert(fields['ts-enable'].hidden);
+        await ctx.refreshTailscaleStatus();
+        assert(!fields['ts-enable'].hidden && !dialog.open);
+        ctx.URLSearchParams = URLSearchParams;
+        ctx.window.confirm = () => true;
+        ctx.setTimeout = (fn, ms) => { if (ms === 1000) fn(); };
+        ctx.fetch = async (path, options) => {
+            if (path !== '/applyapp.cgi') return fetch(path, options);
+            const action = options.body.get('rc_service');
+            actions.push(action);
+            if (action === 'start_tailscaleunforward') data.forwardingOwned = false;
+            else if (scenario === 'failed') data.routeWarning = {action, failed:true};
+            else {
+                Object.assign(data, subnetData(scenario === 'exit' ? ['0.0.0.0/0','::/0'] : []));
+                if (action === 'start_tailscalelogout') data.state = 'NeedsLogin';
+            }
+            return {json:async () => ({run_service:action})};
+        };
+        if (scenario === 'unregister') await ctx.changeConnection('logout');
+        else {
+            box().checked = false; box().onchange();
+            await fields['ts-apply'].onclick();
+        }
+        assert.equal(actions.length, 1);
+        assert.equal(dialog.open, ['withdraw','keep','unregister'].includes(scenario));
+        if (!dialog.open) continue;
+        if (scenario === 'keep') {
+            dialog.close();
+            await ctx.refreshTailscaleStatus();
+            assert(data.forwardingOwned && !dialog.open && actions.length === 1);
+        } else {
+            await fields['ts-remove-forwarding'].onclick();
+            assert(!dialog.open && !data.forwardingOwned);
+            assert.equal(actions[1], 'start_tailscaleunforward');
+        }
+    }
+}
 async function testExternal() {
     const {ctx, fields, data, box} = await reload(null);
     Object.assign(data, {state:'Running', canPause:true, online:true, acceptRoutes:false, external:true,
@@ -602,6 +648,7 @@ async function testControls() {
     await testControls();
     await testRestart();
     await testRouting();
+    await testForwarding();
     await testExternal();
     await testSubnetChoices();
     await testRouteWarning(true);
