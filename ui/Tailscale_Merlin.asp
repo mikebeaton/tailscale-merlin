@@ -30,12 +30,13 @@
 #ts .links a {margin-right:5px; font:inherit; font-weight:bolder; color:#fff; text-decoration:underline}
 #ts [hidden] {display:none !important}
 #ts #ts-warnings {cursor:pointer; color:#ffdb8a; font-weight:bold; width:fit-content}
-#ts #ts-register, #ts #ts-pause, #ts #ts-unregister {margin-left:12px; min-width:100px}
+/* ROG fixes the hover width at 122px, even for longer labels. */
+#ts .button_gen, .ts-dialog .button_gen {width:auto}
+#ts #ts-register, #ts #ts-pause, #ts #ts-unregister {margin-left:12px}
 #ts #ts-details {margin:6px 0 0; line-height:1.4; white-space:pre-line; overflow-wrap:anywhere}
 #ts #ts-join-note:not(:empty) {display:block; margin-top:5px}
 #ts-subnets label {display:block; line-height:1.8}
-#ts #ts-enable {margin-left:10px; min-width:80px}
-#ts #ts-restart {margin-left:10px; min-width:145px}
+#ts #ts-enable, #ts #ts-restart {margin-left:10px}
 #ts #ts-apply:disabled {opacity:.5; text-shadow:none; pointer-events:none}
 #ts #ts-route-note:not(:empty), #ts #ts-accept-note:not(:empty) {margin-top:5px; line-height:1.4}
 #ts .credit {margin:16px 5px 0; text-align:right; font-size:12px; color:#bfcacc}
@@ -562,7 +563,7 @@ function refreshTailscaleStatus(snapshot) {
         @media (prefers-reduced-motion:reduce) {p::before {animation:none}}
         p.failed {color:#ffdb8a; align-items:baseline}
         p.failed::before {content:'!'; animation:none; text-align:center; line-height:15px; font-weight:bold; border-color:currentColor}
-        button {margin-top:18px}
+        #close-tab {margin-top:18px; width:auto}
         button:focus-visible {outline:2px solid white}
     </style>
     <main>
