@@ -299,10 +299,21 @@ case $hook in
     unmount) set -- unmount "${1:-}";;
     services-stop) set -- stop;;
 esac
+external=false
+if [ -f "$addon/external" ]; then
+    external=true
+    mkdir -p "$run"
+    case ${1:-} in
+        boot|uninstall) ;;
+        mount|unmount|rotate-log) exit 0;;
+        stop) [ "$hook" = services-stop ] && exit 0; fail 'Tailscale is managed externally';;
+        *) fail 'WebUI only. Use the existing installation to manage Tailscale.';;
+    esac
+fi
 case ${1:-} in
     boot)
         if [ "${2:-}" = installer ]; then installing=yes; fi
-        cru a "$job" "0 4 * * * $self update"
+        if ! $external; then cru a "$job" "0 4 * * * $self update"; fi
         ui=/jffs/addons/tailscale-merlin/ui.sh
         if [ -x "$ui" ]; then
             if [ "$hook" = services-start ]; then
@@ -311,10 +322,12 @@ case ${1:-} in
                 "$ui" boot
             fi
         fi
+        if $external; then exit 0; fi
         ;;
     uninstall)
         . /jffs/addons/tailscale-merlin/uninstall.sh
         confirm_uninstall
+        if $external; then uninstall; exit 0; fi
         ;;
     migrate)
         exec 6>/tmp/tailscale-merlin-install.lock

@@ -33,7 +33,7 @@ trap '
 cd "$tmp"
 mkdir ui
 HEADER
-for file in tailscale-merlin flash.sh migrate.sh hooks.sh nvram.sh uninstall.sh ui/ui.sh ui/Tailscale_Merlin.asp; do
+for file in tailscale-merlin external.sh flash.sh migrate.sh hooks.sh nvram.sh uninstall.sh ui/ui.sh ui/Tailscale_Merlin.asp; do
     echo "cat > $file <<'END_MERLIN_FILE'"
     if [ "$file" = ui/Tailscale_Merlin.asp ]; then
         sed "s|<!--build-version-->| $version|" "$file"
@@ -59,6 +59,19 @@ support=$(nvram_get rc_support) || exit 1
 printf '%s\n' "$support" | grep -qw am_addons || fail 'Merlin add-on pages not supported'
 exec 6>/tmp/tailscale-merlin-install.lock
 flock -n 6 || fail 'Another install or uninstall is running'
+external=false
+[ ! -L "$addon" ] && [ ! -L "$addon/external" ] || fail 'Unexpected add-on link'
+if [ -e "$addon/external" ]; then
+    [ -s "$addon/external" ] && [ ! -e /jffs/tailscale/current ] || fail 'Conflicting Tailscale installations'
+    external=true
+elif [ ! -f /jffs/tailscale/current ] && { pidof tailscaled >/dev/null || [ -x /opt/bin/tailscaled ] || [ -f /jffs/scripts/tailmon.sh ] ||
+    [ -S /var/run/tailscale/tailscaled.sock ] || [ -S /opt/var/run/tailscale/tailscaled.sock ]; }; then
+    [ ! -e "$service" ] || fail 'Existing service has no installation record'
+    . ./external.sh
+    detect_external
+    external=true
+fi
+if $external; then hooks='services-start service-event-end'; fi
 prepare_hooks
 if [ -e "$service" ] || [ -L "$service" ]; then
     [ -f "$service" ] && [ ! -L "$service" ] &&
@@ -78,7 +91,11 @@ if [ -e "$service" ] || [ -L "$service" ]; then
         esac
     done
 fi
-if [ ! -f /jffs/tailscale/current ]; then
+if $external; then
+    echo 'Installing WebUI only. No Tailscale binaries or settings will be changed.'
+    sed 's/Tailscale integration provided by/Tailscale WebUI provided by/' ui/Tailscale_Merlin.asp > ui/webui.asp
+    mv ui/webui.asp ui/Tailscale_Merlin.asp
+elif [ ! -f /jffs/tailscale/current ]; then
     if pidof tailscaled >/dev/null; then fail 'Another tailscaled is running'; fi
     /bin/sh ./tailscale-merlin install
 else
@@ -86,7 +103,7 @@ else
 fi
 # The previous installer could start a separate LAN login server. Stop it
 # with its own service script before replacing it, if present.
-if [ -f /var/run/tailscale-merlin/lan-web.pid ] && [ -x "$service" ]; then
+if ! $external && [ -f /var/run/tailscale-merlin/lan-web.pid ] && [ -x "$service" ]; then
     "$service" stop
 fi
 
@@ -101,8 +118,13 @@ echo 'Installing the service scripts and Merlin menu...'
 mkdir -p "$scripts"
 mkdir -p "$addon"
 put nvram.sh "$addon/nvram.sh" 600
-put flash.sh "$addon/flash.sh" 600
-put migrate.sh "$addon/migrate.sh" 600
+if $external; then
+    put external.sh "$addon/external.sh" 600
+    if [ -f external ]; then put external "$addon/external" 600; fi
+else
+    put flash.sh "$addon/flash.sh" 600
+    put migrate.sh "$addon/migrate.sh" 600
+fi
 put tailscale-merlin "$service" 700
 apply_hooks install
 put hooks.sh "$addon/hooks.sh" 600
@@ -110,10 +132,10 @@ put uninstall.sh "$addon/uninstall.sh" 700
 put ui/Tailscale_Merlin.asp "$addon/Tailscale_Merlin.asp" 644
 put ui/ui.sh "$addon/ui.sh" 700
 cd /
-echo 'Starting Tailscale and checking its status...'
+if ! $external; then echo 'Starting Tailscale and checking its status...'; fi
 # Keep the SSH warning after the installer's own messages.
 "$service" boot installer 3>"$tmp/ssh-warning" 6>&-
-"$addon/ui.sh" ready
+if ! $external; then "$addon/ui.sh" ready; fi
 if [ -f "$addon/Tailscale.asp" ] && grep -q 'id="ts-status"' "$addon/Tailscale.asp"; then
     rm "$addon/Tailscale.asp"
 fi

@@ -34,10 +34,10 @@
 #ts .button_gen, .ts-dialog .button_gen {width:auto}
 #ts #ts-register, #ts #ts-pause, #ts #ts-unregister {margin-left:12px}
 #ts #ts-details {margin:6px 0 0; line-height:1.4; white-space:pre-line; overflow-wrap:anywhere}
-#ts #ts-join-note:not(:empty) {display:block; margin-top:5px}
+#ts #ts-pause-note:not(:empty), #ts #ts-join-note:not(:empty) {display:block; margin-top:5px}
 #ts-subnets label {display:block; line-height:1.8}
 #ts #ts-enable, #ts #ts-restart {margin-left:10px}
-#ts #ts-apply:disabled {opacity:.5; text-shadow:none; pointer-events:none}
+#ts #ts-pause:disabled, #ts #ts-apply:disabled {opacity:.5; text-shadow:none; pointer-events:none}
 #ts #ts-route-note:not(:empty), #ts #ts-accept-note:not(:empty) {margin-top:5px; line-height:1.4}
 #ts .credit {margin:16px 5px 0; text-align:right; font-size:12px; color:#bfcacc}
 #ts .credit a {color:inherit; text-decoration:underline}
@@ -84,6 +84,7 @@ let routeKey = '';
 let pendingLogin = null;
 let expiryTimer;
 let statusTimer;
+let applying = false;
 async function readLogin(signal) {
     const response = await fetch('/user/tailscale-register.asp', {cache:'no-store', signal});
     return response.json().catch(() => null);
@@ -217,8 +218,9 @@ async function startRegistration(choice, reviewed) {
 async function applyChange(action, note, message, done, onConflict, recovery) {
     const controls = ['pause','unregister','apply','accept','enable','restart']
         .map(id => document.getElementById('ts-' + id)).concat(subnetBoxes);
-    if (document.getElementById('ts-pause').disabled || document.getElementById('ts-refresh').disabled) return;
+    if (applying || document.getElementById('ts-refresh').disabled) return;
     clearTimeout(statusTimer);
+    applying = true;
     const enabled = controls.filter(control => !control.disabled);
     enabled.forEach(control => control.disabled = true);
     const restarting = action === 'start_tailscalerestart';
@@ -244,9 +246,14 @@ async function applyChange(action, note, message, done, onConflict, recovery) {
             if (done(data)) { result = data; break; }
         }
     } catch (error) { /* A pause or logout may have closed this connection. */ }
-    finally { enabled.forEach(control => control.disabled = false); }
+    finally { applying = false; enabled.forEach(control => control.disabled = false); }
     if (warning) {
         note.textContent = '';
+        if (warning.failed) {
+            note.className = 'warning';
+            note.textContent = 'Could not confirm all changes. Refresh and check the active and saved settings before retrying.';
+            return;
+        }
         return onConflict(warning);
     }
     if (result) return refreshTailscaleStatus(result);
@@ -267,6 +274,7 @@ function changeConnection(action) {
         return applyChange('start_tailscalerestart', document.getElementById('ts-ip6'),
             'Restarting Tailscale…', data => data.state === 'Running' && data.ip6State === 'active');
     }
+    if (action === 'pause' && document.getElementById('ts-pause').disabled) return;
     if (action === 'pause' && !window.confirm('Pause Tailscale on this router?\n\nThis disconnects remote access through Tailscale until you click Resume. Registration and settings are kept.')) return;
     if (action === 'logout' && !window.confirm('Unregister this router from Tailscale?\n\nThis will end remote access through Tailscale and remove all advertised routes from the local Tailscale profile. Tailscale will stay installed.')) return;
     const message = {pause:'Pausing…', resume:'Resuming…', logout:'Unregistering…'};
@@ -311,6 +319,16 @@ function configureSubnets(data) {
     const result = document.getElementById('ts-apply-note');
     const running = data.state === 'Running';
     const known = typeof data.acceptRoutes === 'boolean';
+    const locked = data.tailmon === 'Unknown' || data.tailmon === 'Custom';
+    const tm = document.getElementById('ts-tailmon');
+    tm.className = 'warning';
+    if (data.tailmon === 'Unknown') tm.textContent = 'Cannot read TAILMON settings. Check its configuration before editing routes.';
+    else if (data.tailmon === 'Custom') tm.textContent = 'Manage routes in TAILMON’s custom command line.';
+    else if (data.different) tm.textContent = 'TAILMON has different saved routes. Apply also saves the settings you change in TAILMON.';
+    else {
+        tm.className = '';
+        tm.textContent = data.tailmon ? 'Apply also saves route changes in TAILMON.' : '';
+    }
     const choices = data.choices || [];
     const lans = choices.filter(c => c.kind === 'LAN' && !c.cidr.includes(':'));
     detectedLAN = lans.length === 1 ? lans[0].cidr : '';
@@ -318,7 +336,7 @@ function configureSubnets(data) {
     const edited = box => !box.disabled && box.checked !== box.defaultChecked;
     const pending = new Map(subnetBoxes.filter(edited).map(box => [box.value, box.checked]));
     const keepAccept = edited(accept);
-    accept.disabled = !running || !known;
+    accept.disabled = locked || !running || !known;
     if (accept.disabled || !keepAccept) accept.checked = data.acceptRoutes === true;
     accept.defaultChecked = data.acceptRoutes === true;
     accept.onchange = changed;
@@ -330,13 +348,17 @@ function configureSubnets(data) {
         acceptNote.textContent = 'Tailscale has a route to a directly connected network (' + data.localConflicts.join(', ') +
             '). This may block local access to this router. Untick Accept routes and click Apply, or remove approval for the conflicting route in Tailscale Admin.';
     }
+    if (data.networking === 'Userspace' && data.acceptRoutes) {
+        acceptNote.className = 'warning';
+        acceptNote.textContent = 'Userspace mode does not install accepted routes in the router’s routing table.';
+    }
     list.replaceChildren();
     subnetBoxes = choices.map(({cidr, kind, selected}) => {
         const label = document.createElement('label');
         const box = document.createElement('input');
         box.type = 'checkbox';
         box.value = kind + ':' + cidr;
-        box.disabled = !running || !known || !data.choiceKey;
+        box.disabled = locked || !running || !known || !data.choiceKey;
         box.defaultChecked = selected;
         box.checked = !box.disabled && pending.has(box.value) ? pending.get(box.value) : selected;
         box.onchange = changed;
@@ -362,7 +384,7 @@ function configureSubnets(data) {
         const peer = flag();
         const advertise = subnetBoxes.some(edited);
         const bits = subnetBoxes.map(box => box.checked ? '1' : '0').join('');
-        const change = peer + (advertise ? '_' + data.choiceKey + '_' + bits : '');
+        const change = (data.configKey ? 't' + data.configKey + '_' : '') + peer + (advertise ? '_' + data.choiceKey + '_' + bits : '');
         const ip = data.ip || data.ip6;
         function submit(reviewed) {
             const event = 'start_tailscaleroutes_r' + Date.now() + '_' + (reviewed ? 'y' + reviewed + '_' : '') + change;
@@ -375,6 +397,12 @@ function configureSubnets(data) {
                 (!advertise || choices.every((c,i) => snapshot.routes.includes(c.cidr) === (bits[i] === '1'))) &&
                 (peer === 'k' || snapshot.acceptRoutes === (peer === '1')),
                 warning => confirmRouteChange(warning, submit), reviewed ? routeRecovery(ip) : null);
+        }
+        if (peer === '1' && data.networking === 'Userspace') {
+            const dialog = document.getElementById('ts-userspace-dialog');
+            document.getElementById('ts-accept-anyway').onclick = () => { dialog.close(); return submit(); };
+            dialog.showModal();
+            return;
         }
         return submit();
     };
@@ -410,7 +438,7 @@ async function readStatus(signal) {
 async function refreshNow() {
     const button = document.getElementById('ts-refresh');
     const note = document.getElementById('ts-refresh-note');
-    if (button.disabled || document.getElementById('ts-pause').disabled) return;
+    if (button.disabled || applying) return;
     button.disabled = true;
     note.textContent = '';
     try {
@@ -437,7 +465,7 @@ function refreshTailscaleStatus(snapshot) {
     const showWarnings = warnings => {
         const active = Array.isArray(warnings) && warnings.length > 0;
         get('health-empty').hidden = active;
-        get('health-empty').textContent = Array.isArray(warnings) ? 'None' : '-';
+        get('health-empty').textContent = Array.isArray(warnings) ? 'None' : '—';
         get('health-list').hidden = !active;
         const count = get('warnings');
         count.textContent = active ? warnings.length + ' active' : '';
@@ -446,7 +474,7 @@ function refreshTailscaleStatus(snapshot) {
     get('forwarding').textContent = '';
     return (snapshot ? Promise.resolve(snapshot) : readStatus()).then(async data => {
             // Ignore an earlier background poll while an action owns the controls.
-            if (get('pause').disabled) return;
+            if (applying) return;
             const time = snapshotDate(data?.time);
             if (!time || Date.now() - time > 180000 || !Array.isArray(data.routes) || !data.state) throw Error('Invalid or stale status');
             get('time').textContent = 'Status as of: ' + time.toLocaleTimeString();
@@ -466,6 +494,13 @@ function refreshTailscaleStatus(snapshot) {
             get('pause').hidden = !paused && !data.canPause;
             get('unregister').hidden = !running && !paused;
             get('pause').value = paused ? 'Resume' : 'Pause';
+            get('pause').disabled = !!data.keepalive && !paused && !get('pause').hidden;
+            get('pause-note').textContent = get('pause').disabled ? (data.tailmon === 'Unknown' ?
+                'Cannot check Keep Alive in TAILMON.' : 'Turn off Keep Alive in TAILMON to pause Tailscale.') : '';
+            get('storage-row').hidden = !!data.external;
+            get('mode-note').textContent = data.networking && ['Kernel','Userspace'].includes(data.tailmon) && data.networking !== data.tailmon ?
+                'Restart (R) through TAILMON will switch to ' + data.tailmon : '';
+            get('update-info').hidden = !!data.external;
             get('pause').onclick = () => changeConnection(paused ? 'resume' : 'pause');
             get('storage').textContent = data.storage || '—';
             const toUSB = data.migrationTarget === 'usb';
@@ -477,7 +512,9 @@ function refreshTailscaleStatus(snapshot) {
                 'Keep the USB drive connected permanently. Tailscale will run from it.' :
                 'Keep the USB drive connected until the router confirms the move to internal flash succeeded.';
             get('storage-note').textContent = data.storageWarning ? ' · ' + data.storageWarning : '';
-            get('version').textContent = data.version ? data.version + (data.bits ? ' ' + data.bits + '-bit' : '') : '—';
+            const version = data.version ? data.version + (data.bits ? ' ' + data.bits + '-bit' : '') : '—';
+            const mode = data.networking ? data.networking + ' mode' : '';
+            get('version').textContent = data.external ? [version, data.storage, mode].filter(Boolean).join(' · ') : version;
             get('checked').textContent = updateTime(data.lastChecked);
             get('updated').textContent = updateTime(data.lastUpdated);
             get('ip').textContent = data.ip || '—';
@@ -485,7 +522,7 @@ function refreshTailscaleStatus(snapshot) {
                 disabled:'IPv6 disabled on Tailscale interface',
                 inactive:'Assigned but not active', unknown:'Status unavailable'};
             get('ip6').textContent = ipv6[data.ip6State] || data.ip6 || '—';
-            const canRestart = running && data.ip6State === 'inactive';
+            const canRestart = !data.external && running && data.ip6State === 'inactive';
             get('ip6').className = canRestart ? 'warning' : '';
             get('restart').hidden = !canRestart;
             get('routes-label').textContent = paused ? 'Saved routes' : 'Advertised routes';
@@ -493,7 +530,7 @@ function refreshTailscaleStatus(snapshot) {
             if (data.forwardingDisabled && data.forwardingDisabled.length) {
                 get('forwarding').textContent = ' · ' + data.forwardingDisabled.join(' and ') + ' forwarding disabled';
             }
-            get('enable').hidden = !(running && routeKey && data.choices?.some(c => c.selected && !c.cidr.includes(':')) &&
+            get('enable').hidden = !!data.external || !(running && routeKey && data.choices?.some(c => c.selected && !c.cidr.includes(':')) &&
                 data.forwardingDisabled?.includes('IPv4'));
             get('enable').onclick = () => {
                 if (!window.confirm('Enable IPv4 forwarding system-wide on this router?')) return;
@@ -519,7 +556,8 @@ function refreshTailscaleStatus(snapshot) {
             if (['NeedsLogin', 'NeedsMachineAuth', 'Starting', 'NoState'].includes(data.state)) statusTimer = setTimeout(refreshTailscaleStatus, 3000);
             return data.state !== 'Unavailable';
         }).catch(() => {
-            if (get('pause').disabled) return;
+            if (applying) return;
+            get('pause-note').textContent = '';
             get('restart').hidden = get('change-storage').hidden = true;
             get('ip6').textContent = 'Status unavailable';
             get('enable').hidden = get('register').hidden = get('pause').hidden = get('unregister').hidden = true;
@@ -602,6 +640,14 @@ function refreshTailscaleStatus(snapshot) {
         <button type="button" class="button_gen" id="ts-confirm">Register</button>
     </div>
 </dialog>
+<dialog class="ts-dialog content_bg web_frame" id="ts-userspace-dialog" aria-labelledby="ts-userspace-title">
+    <h2 id="ts-userspace-title">Accept remote routes in userspace mode?</h2>
+    <p>Tailscale will save this setting, but it won’t install these routes in the router’s routing table in userspace mode.</p>
+    <div class="actions">
+        <button type="button" class="button_gen" autofocus onclick="document.getElementById('ts-userspace-dialog').close()">Cancel</button>
+        <button type="button" class="button_gen" id="ts-accept-anyway">Apply anyway</button>
+    </div>
+</dialog>
 <dialog class="ts-dialog content_bg web_frame" id="ts-route-dialog" aria-labelledby="ts-route-title">
     <h2 id="ts-route-title">You may lose local access to this router</h2>
     <strong id="ts-conflicts" class="pop_div_bg"></strong>
@@ -642,10 +688,11 @@ function refreshTailscaleStatus(snapshot) {
             <input type="button" class="button_gen" id="ts-register" value="Register" onclick="registerDevice()" hidden>
             <input type="button" class="button_gen" id="ts-pause" value="Pause" hidden>
             <input type="button" class="button_gen" id="ts-unregister" value="Unregister" onclick="changeConnection('logout')" hidden>
+            <span id="ts-pause-note" class="warning"></span>
             <span id="ts-join-note" role="status"></span>
         </td></tr>
         <tr><th>Health warnings</th><td>
-            <span id="ts-health-empty">-</span>
+            <span id="ts-health-empty">—</span>
             <details id="ts-health-list" hidden>
                 <summary id="ts-warnings"></summary>
                 <div id="ts-details"></div>
@@ -663,6 +710,7 @@ function refreshTailscaleStatus(snapshot) {
         <tr><th>Subnet routing</th><td>
             <div id="ts-subnets"></div>
             <div id="ts-route-note" role="status"></div>
+            <div id="ts-tailmon"></div>
         </td></tr>
         <tr><th>Remote subnets</th><td>
             <label><input type="checkbox" id="ts-accept" disabled> Accept routes advertised by other nodes</label>
@@ -670,10 +718,12 @@ function refreshTailscaleStatus(snapshot) {
         </td></tr>
         <tr><th>Tailscale Version</th><td>
             <span id="ts-version">—</span>
-            <span class="update-time">- Last checked: <time id="ts-checked">n/a</time></span>
-            <span class="update-time">- Last updated: <time id="ts-updated">n/a</time></span>
+            <span id="ts-update-info">
+            <span class="update-time">· Last checked: <time id="ts-checked">n/a</time></span>
+            <span class="update-time">· Last updated: <time id="ts-updated">n/a</time></span></span>
+            <div id="ts-mode-note" class="warning"></div>
         </td></tr>
-        <tr><th>Installation</th><td>
+        <tr id="ts-storage-row"><th>Installation</th><td>
             <span id="ts-storage">—</span>
             <button type="button" id="ts-change-storage" hidden onclick="document.getElementById('ts-migrate').showModal()"></button><span id="ts-storage-note" class="warning"></span>
         </td></tr>

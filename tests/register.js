@@ -337,6 +337,53 @@ async function testRouting() {
     await ctx.refreshTailscaleStatus({...data, state:'NoState', online:false});
     assert(!pause.hidden && pause.value === 'Pause' && fields['ts-unregister'].hidden);
 }
+async function testExternal() {
+    const {ctx, fields, data, box} = await reload(null);
+    Object.assign(data, {state:'Running', canPause:true, online:true, acceptRoutes:false, external:true,
+        version:'1.106.6', bits:'64', storage:'TAILMON', networking:'Userspace',
+        keepalive:true, tailmon:'Kernel', different:true, configKey:key});
+    await ctx.refreshTailscaleStatus();
+    const pause = fields['ts-pause'], accept = fields['ts-accept'], apply = fields['ts-apply'];
+    assert(pause.disabled && !pause.hidden && !accept.disabled && !box().disabled);
+    assert.match(fields['ts-pause-note'].textContent, /Keep Alive/);
+    assert.equal(fields['ts-version'].textContent, '1.106.6 64-bit · TAILMON · Userspace mode');
+    assert(fields['ts-storage-row'].hidden);
+    assert.equal(fields['ts-mode-note'].textContent, 'Restart (R) through TAILMON will switch to Kernel');
+    assert.match(fields['ts-tailmon'].textContent, /different/);
+    assert(fields['ts-update-info'].hidden && fields['ts-change-storage'].hidden && fields['ts-restart'].hidden);
+    const dialog = fields['ts-userspace-dialog'] = {showModal(){ this.open = true; },close(){ this.open = false; }};
+    const fetch = ctx.fetch, actions = [];
+    ctx.URLSearchParams = URLSearchParams;
+    ctx.setTimeout = fn => fn();
+    ctx.fetch = async (path, options) => {
+        if (path !== '/applyapp.cgi') return fetch(path,options);
+        const action = options.body.get('rc_service');
+        actions.push(action.replace(/_r[0-9]+_/, '_'));
+        data.acceptRoutes = true;
+        return {json:async () => ({run_service:action})};
+    };
+    await pause.onclick();
+    accept.checked = true; accept.onchange();
+    await apply.onclick();
+    assert(dialog.open && !actions.length);
+    await fields['ts-accept-anyway'].onclick();
+    assert(!dialog.open && pause.disabled && !accept.disabled);
+    assert.deepEqual(actions, ['start_tailscaleroutes_t' + key + '_1']);
+    assert.match(fields['ts-accept-note'].textContent, /Userspace/);
+    data.state = 'Stopped';
+    data.networking = 'Kernel';
+    await ctx.refreshTailscaleStatus();
+    assert.equal(fields['ts-version'].textContent, '1.106.6 64-bit · TAILMON · Kernel mode');
+    assert.equal(fields['ts-mode-note'].textContent, '');
+    await ctx.refreshTailscaleStatus({...data, tailmon:'Userspace'});
+    assert.equal(fields['ts-mode-note'].textContent, 'Restart (R) through TAILMON will switch to Userspace');
+    assert(!pause.disabled && pause.value === 'Resume');
+    for (const tailmon of ['Custom','Unknown']) {
+        Object.assign(data, {state:'Running', tailmon});
+        await ctx.refreshTailscaleStatus();
+        assert(accept.disabled && box().disabled && apply.disabled);
+    }
+}
 async function testSubnetChoices() {
     const {ctx, fields, data, box} = await reload(null);
     const wan = '10.0.0.0/8', old = 'fd00::/64';
@@ -475,7 +522,7 @@ async function testControls() {
     assert(fields['ts-unregister'].hidden && !fields['ts-register'].hidden);
     data.state = 'Unavailable';
     await ctx.refreshTailscaleStatus();
-    assert.equal(fields['ts-health-empty'].textContent, '-');
+    assert.equal(fields['ts-health-empty'].textContent, '—');
     data.state = 'Running';
     data.warnings = ['New warning'];
     await ctx.refreshTailscaleStatus();
@@ -483,12 +530,13 @@ async function testControls() {
     data.time -= 300;
     await ctx.refreshTailscaleStatus();
     assert(!fields['ts-health-empty'].hidden && fields['ts-health-list'].hidden);
-    assert.equal(fields['ts-health-empty'].textContent, '-');
+    assert.equal(fields['ts-health-empty'].textContent, '—');
 }
 (async () => {
     await testControls();
     await testRestart();
     await testRouting();
+    await testExternal();
     await testSubnetChoices();
     await testRouteWarning(true);
     await testRouteWarning(true,null);
@@ -516,6 +564,7 @@ async function testControls() {
     completed.data.storage = 'Internal flash · 9.0 MiB free of 47.0 MiB';
     completed.data.storageWarning = 'Low space';
     await completed.ctx.refreshTailscaleStatus();
+    assert(!completed.fields['ts-storage-row'].hidden);
     assert.equal(completed.fields['ts-storage'].textContent, completed.data.storage);
     assert.equal(completed.fields['ts-storage-note'].textContent, ' · Low space');
     completed.data.storageWarning = null;

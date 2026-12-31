@@ -25,15 +25,19 @@ ask_yes_no() {
 
 confirm_uninstall() {
     echo 'Uninstall tailscale-merlin? Use a local connection, not Tailscale.'
-    echo 'This stops Tailscale and deletes its local device keys, settings and installed programs.'
-    echo 'It does not remove the device from Tailscale Admin.'
+    if $external; then
+        echo 'Only the Merlin WebUI will be removed. Tailscale will keep its current settings and registration.'
+    else
+        echo 'This stops Tailscale and deletes its local device keys, settings and installed programs.'
+        echo 'It does not remove the device from Tailscale Admin.'
+    fi
     exec 4</dev/tty
     if ! ask_yes_no 'Continue with uninstall? [y/n]'; then
         echo 'Cancelled.'
         exit 1
     fi
     restore_forwarding=false
-    if owns_forwarding; then
+    if ! $external && owns_forwarding; then
         echo 'tailscale-merlin enabled IPv4 forwarding during this boot.'
         echo 'Choose n to leave it on if another service needs it. Either choice uninstalls Tailscale.'
         if ask_yes_no 'Turn off IPv4 forwarding (recommended)? [Y/n]' y; then
@@ -82,31 +86,42 @@ uninstall() {
     tmp=/tmp/tailscale-uninstall.$$
     mkdir "$tmp"
     trap 'rm -rf "$tmp"' EXIT
+    if $external; then hooks='services-start service-event-end'; fi
     prepare_hooks
     # Do not race registration, route changes or another add-on's menu edits.
     exec 5>"$run/setup.lock" 7>"$run/route.lock" 8>/tmp/addonwebui.lock
     flock -n 5 && flock -n 7 && flock -n 8 || fail 'Add-on busy; try again later'
-    if pidof tailscaled >/dev/null && ! running; then fail 'Unrecognised tailscaled process'; fi
-    for dir in "$state" "$addon" "$base/a" "$base/b"; do
-        [ ! -L "$dir" ] || fail "Unexpected link: $dir"
-    done
-    echo 'Stopping Tailscale and removing its hooks and schedules...'
-    stop
-    if pidof tailscaled >/dev/null; then fail 'A tailscaled process is still running'; fi
-    if [ -f "$state/moving" ]; then finish_move; fi
-    if [ "$uuid" = flash ]; then flash_remove; fi
-    if $restore_forwarding && owns_forwarding; then
-        echo 0 > /proc/sys/net/ipv4/ip_forward || echo 'Reboot to restore normal IPv4 forwarding.'
+    if ! $external; then
+        if pidof tailscaled >/dev/null && ! running; then fail 'Unrecognised tailscaled process'; fi
+        for dir in "$state" "$addon" "$base/a" "$base/b"; do
+            [ ! -L "$dir" ] || fail "Unexpected link: $dir"
+        done
+        echo 'Stopping Tailscale and removing its hooks and schedules...'
+        stop
+        if pidof tailscaled >/dev/null; then fail 'A tailscaled process is still running'; fi
+        if [ -f "$state/moving" ]; then finish_move; fi
+        if [ "$uuid" = flash ]; then flash_remove; fi
+        if $restore_forwarding && owns_forwarding; then
+            echo 0 > /proc/sys/net/ipv4/ip_forward || echo 'Reboot to restore normal IPv4 forwarding.'
+        fi
+        rm -f "$run/forwarding" "$run/bits" "$run/volume" "$run/storage-error" "$run/flash-min"
+        cru d "$job"
     fi
-    rm -f "$run/forwarding" "$run/bits" "$run/volume" "$run/storage-error" "$run/flash-min"
     apply_hooks remove
-    cru d "$job"
     cru d TailscaleStatus
     if ! "$addon/ui.sh" remove-menu "$tmp"; then
         echo 'Could not safely remove the Tailscale menu entry. Reboot to clear it.'
     fi
     if grep -q 'id="ts-status"' "$web/Tailscale_Merlin.asp" 2>/dev/null; then
         rm -f "$web/Tailscale_Merlin.asp"
+    fi
+    if $external; then
+        rm -f "$web/tailscale-register.asp" "$web/tailscale-merlin.asp"
+        rm -f "$addon/Tailscale_Merlin.asp" "$addon/ui.sh" "$addon/nvram.sh" "$addon/hooks.sh" \
+            "$addon/external.sh" "$addon/uninstall.sh" "$service" "$addon/external"
+        rmdir "$addon" 2>/dev/null || echo "Left unrecognised files in $addon for you to review."
+        echo 'WebUI removed. Tailscale is still managed by the existing installation.'
+        return
     fi
     remove_slots "$base"
     clean_state

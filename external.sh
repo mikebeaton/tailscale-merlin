@@ -1,0 +1,157 @@
+# WebUI-only installations use LocalAPI. Never execute, start or stop a
+# program found on the USB disk. Only trust a socket held by one root daemon.
+external_socket() {
+    case $1 in /var/run/tailscale/tailscaled.sock|/opt/var/run/tailscale/tailscaled.sock) ;; *) return 1;; esac
+    [ -S "$1" ] && [ ! -L "$1" ] || return 1
+    daemon=$(pidof tailscaled) || return 1
+    case $daemon in ''|*[!0-9]*) return 1;; esac
+    grep -q '^Uid:[[:space:]]*0[[:space:]]*0[[:space:]]' "/proc/$daemon/status" || return 1
+    inode=$(awk -v path="$1" '$4=="00010000" && $6=="01" && $8==path {print $7}' /proc/net/unix) || return 1
+    case $inode in ''|*[!0-9]*) return 1;; esac
+    ls -l "/proc/$daemon/fd" 2>/dev/null | grep -Fq "socket:[$inode]" || return 1
+}
+
+# Entware's build uses /opt/var/run. An in-place update to upstream binaries
+# can switch to /var/run. Never follow a different daemon there at boot.
+entware_binary() {
+    [ "/proc/$daemon/exe" -ef /opt/bin/tailscaled ]
+}
+select_external() {
+    if $entware; then
+        for socket in /opt/var/run/tailscale/tailscaled.sock /var/run/tailscale/tailscaled.sock; do
+            if external_socket "$socket" && entware_binary; then return 0; fi
+        done
+        return 1
+    fi
+    external_socket "$socket"
+}
+
+detect_external() {
+    for socket in /opt/var/run/tailscale/tailscaled.sock /var/run/tailscale/tailscaled.sock; do
+        external_socket "$socket" || continue
+        response=$(curl -qfs --max-time 3 --unix-socket "$socket" \
+            'http://local-tailscaled.sock/localapi/v0/status?peers=false') || continue
+        summary=$(printf '%s' "$response" | jq -er '
+            select((.TUN|type)=="boolean" and (.Version|test("^[0-9]+[.][0-9]+"))) |
+            (.Version|split("-")[0]|select(test("^[0-9.]+$"))) +
+            (if .TUN then " (kernel mode)" else " (userspace mode)" end)') || continue
+        curl -qfs --max-time 3 --unix-socket "$socket" http://local-tailscaled.sock/localapi/v0/prefs |
+            jq -e 'has("AdvertiseRoutes") and (.RouteAll | type=="boolean")' >/dev/null || continue
+        record=$socket
+        if entware_binary; then record=entware; fi
+        echo "Found Tailscale $summary."
+        echo 'The current installation will still manage startup, storage and updates.'
+        printf 'Install just the Merlin WebUI for this installation? [y/n] '
+        IFS= read -r answer </dev/tty || fail 'No answer; installation cancelled'
+        case $answer in y|Y) ;; *) fail 'Installation cancelled';; esac
+        printf '%s\n' "$record" > "$tmp/external"
+        return 0
+    done
+    fail 'Could not identify a single supported Tailscale service. Start it and try again.'
+}
+
+# TAILMON sources this file as shell code. Never source it here. Accept only
+# its generated assignment format; emit no command lines or unrelated values.
+tailmon_config=/jffs/addons/tailmon.d/tailmon.cfg
+has_tailmon() {
+    $entware && [ -f /jffs/scripts/tailmon.sh ]
+}
+tailmon_file() {
+    [ ! -L "${tailmon_config%/*}" ] && [ ! -L "$tailmon_config" ] && [ -f "$tailmon_config" ]
+}
+tailmon_read() {
+    jq -Rsec '
+        select(endswith("\n")) | split("\n")[:-1] |
+        select(all(.[]; test("^[a-zA-Z_][a-zA-Z_0-9]*=([0-9]+|\"[^\"$`\\\\]*\")$"))) |
+        map(index("=") as $i | {key:.[:$i],value:.[$i+1:]}) |
+        select(length == (unique_by(.key)|length)) | from_entries |
+        select([.keepalive,.advroutes,.accroutes] | all(.=="0" or .=="1")) |
+        select(.tsoperatingmode=="\"Custom\"" or .tsoperatingmode=="\"Kernel\"" or .tsoperatingmode=="\"Userspace\"") |
+        select(.routes | strings | test("^\"([a-fA-F0-9:.]+/[0-9]+(,[a-fA-F0-9:.]+/[0-9]+)*)?\"$")) |
+        {keepalive:(.keepalive=="1"),mode:(.tsoperatingmode|fromjson),acceptRoutes:(.accroutes=="1"),
+         routes:(if .advroutes=="1" then .routes|fromjson|split(",")|sort else [] end)}' "$1" 2>/dev/null
+}
+keepalive() {
+    has_tailmon || return 1
+    # A missing or incomplete file is not permission to pause.
+    if tailmon_file && tailmon_read "$tailmon_config" | jq -e '.keepalive==false' >/dev/null; then return 1; fi
+    return 0
+}
+external_status() {
+    mode=$(printf '%s' "$1" | jq -r 'if .TUN==true then "Kernel" elif .TUN==false then "Userspace" else "" end')
+    label='Existing installation'
+    saved=null
+    config_key=
+    if $entware; then label=Entware; fi
+    if has_tailmon; then
+        label='TAILMON'
+        if tailmon_file && saved=$(tailmon_read "$tailmon_config"); then
+            config_key=$(route_key "$saved")
+        else
+            saved='{"mode":"Unknown","keepalive":true}'
+        fi
+    fi
+    arch=
+    if [ -z "${socket_unavailable:-}" ] && [ "$(uname -m)" = aarch64 ]; then
+        case $(hexdump -s 4 -n 1 -e '1/1 "%u"' "/proc/$daemon/exe" 2>/dev/null) in
+            1) arch=32;; 2) arch=64;;
+        esac
+    fi
+    jq -cn --arg label "$label" --arg mode "$mode" --arg bits "$arch" --argjson saved "$saved" \
+        --arg key "$config_key" --argjson prefs "$prefs" '
+        {external:true, networking:$mode, bits:$bits, keepalive:$saved.keepalive, storage:$label,
+         tailmon:$saved.mode, configKey:$key,
+         different:($saved!=null and $prefs.acceptRoutes!=null and ($saved.acceptRoutes!=$prefs.acceptRoutes or
+            $saved.routes!=($prefs.routes-["0.0.0.0/0","::/0"]))),
+         lastChecked:null,lastUpdated:null,migrationTarget:"",storageWarning:null}'
+}
+
+# Prepare a replacement on the same filesystem, in a private directory.
+# Recheck the entire original immediately before the rename. TAILMON has no
+# shared lock; a later save by an already open menu can still supersede ours.
+tailmon_prepare() {
+    tailmon_file || return 1
+    cp -p "$tailmon_config" "$work/old" || return 1
+    saved=$(tailmon_read "$work/old") || return 1
+    [ "$config_key" = "$(route_key "$saved")" ] || return 1
+    printf '%s' "$saved" | jq -e '.mode!="Custom"' >/dev/null || return 1
+    cp -p "$work/old" "$work/new" || return 1
+    # Only numeric CIDRs from the validated daemon/router choices may be
+    # written into this shell file. Keep the list on Accept-only changes.
+    list=$(printf '%s' "$mask" | jq -er '(.AdvertiseRoutes // []) - ["0.0.0.0/0","::/0"] |
+        select(all(.[];test("^[0-9a-fA-F:.]+/[0-9]+\\z"))) | join(",")') || return 1
+    awk -v ads="$bits" -v list="$list" -v accept="$accept" '
+        ads!="" && /^advroutes=/ {print "advroutes=" (list!="" ? 1 : 0); next}
+        ads!="" && /^routes=/ {print "routes=\"" list "\""; next}
+        accept!="k" && /^accroutes=/ {print "accroutes=" accept; next}
+        {print}' "$work/old" > "$work/new" || return 1
+    tailmon_read "$work/new" >/dev/null && cmp -s "$work/old" "$tailmon_config"
+}
+
+# Patch only the settings edited in Merlin. AdvertiseRoutes includes the two
+# default routes when the node offers exit-node service; preserve both.
+external_routes() (
+    mask=$(printf '%s' "$routes" | jq -c --arg accept "$accept" --argjson selected "$1" '
+        (if $selected!=null then {AdvertiseRoutesSet:true,AdvertiseRoutes:
+            ([$selected[].cidr] + [.[] | select(.=="0.0.0.0/0" or .=="::/0")])} else {} end) +
+        (if $accept!="k" then {RouteAllSet:true,RouteAll:($accept=="1")} else {} end)') || exit 1
+    if has_tailmon; then
+        work=$dir/.routes.$$
+        (umask 077; mkdir "$work") || exit 1
+        trap 'rm -f "$work/new" "$work/old"; rmdir "$work"' EXIT
+        tailmon_prepare || exit 1
+    elif [ -n "$config_key" ]; then exit 1
+    fi
+    external_socket "$socket" || exit 1
+    if $entware; then entware_binary || exit 1; fi
+    [ "$(route_prefs)" = "$prefs" ] || exit 1
+    curl -qfs --max-time 5 --unix-socket "$socket" -X PATCH -H 'Content-Type: application/json' \
+        -d "$mask" http://local-tailscaled.sock/localapi/v0/prefs >/dev/null || exit 1
+    route_prefs | jq -e --argjson mask "$mask" '
+        (if $mask.RouteAllSet then .acceptRoutes==$mask.RouteAll else true end) and
+        (if $mask.AdvertiseRoutesSet then .routes==($mask.AdvertiseRoutes|sort) else true end)' >/dev/null || exit 1
+    if [ -n "$config_key" ]; then
+        has_tailmon && tailmon_file && cmp -s "$work/old" "$tailmon_config" || exit 1
+        if ! cmp -s "$work/old" "$work/new"; then mv -f "$work/new" "$tailmon_config" || exit 1; fi
+    fi
+)

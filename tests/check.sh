@@ -1,7 +1,7 @@
 #!/bin/sh
 # Run in the repository root. Never touch a real service, router or account.
 set -eu
-for file in bundle.sh install.sh tailscale-merlin flash.sh migrate.sh hooks.sh nvram.sh uninstall.sh ui/ui.sh; do sh -n "$file"; done
+for file in bundle.sh install.sh tailscale-merlin external.sh flash.sh migrate.sh hooks.sh nvram.sh uninstall.sh ui/ui.sh; do sh -n "$file"; done
 ./bundle.sh | cmp - install.sh
 sed -n '/^<script>$/,/^<\/script>$/p' ui/Tailscale_Merlin.asp | sed '1d;$d' | node --check
 node tests/register.js
@@ -17,7 +17,7 @@ trap 'rm -rf "$t"' EXIT
 mkdir -p "$t/payload/ui"
 sed -n '/^cat > tailscale-merlin /,/^# Check for conflicts/p' install.sh > "$t/extract"
 (cd "$t/payload" && sh "$t/extract")
-for file in tailscale-merlin flash.sh migrate.sh hooks.sh nvram.sh uninstall.sh ui/ui.sh; do cmp "$file" "$t/payload/$file"; done
+for file in tailscale-merlin external.sh flash.sh migrate.sh hooks.sh nvram.sh uninstall.sh ui/ui.sh; do cmp "$file" "$t/payload/$file"; done
 page=ui/Tailscale_Merlin.asp
 version=${RELEASE_TAG:-}
 if [ -z "$version" ]; then
@@ -509,6 +509,7 @@ sed -n '/^page=/,/^# Only publish/p' ui/ui.sh | sed 's|/tmp/|$T/|g; s|/proc/moun
 cat >> "$t/menu-test" <<'MOCK'
 set -eu
 dir=ui
+external=false
 web=$T/web
 menu=$T/menu
 nvram_get() { echo am_addons; }
@@ -598,3 +599,4 @@ MOCK
 sh "$t/menu-test"
 
 sh tests/hooks.sh "$t"
+sh tests/external.sh "$t"

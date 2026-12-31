@@ -5,6 +5,19 @@ umask 022
 export PATH=/bin:/sbin:/usr/bin:/usr/sbin
 dir=/jffs/addons/tailscale-merlin
 . "$dir/nvram.sh"
+external=false
+socket=/var/run/tailscale/tailscaled.sock
+if [ -f "$dir/external" ]; then
+    external=true
+    . "$dir/external.sh"
+    IFS= read -r socket < "$dir/external" || exit 1
+    entware=false
+    if [ "$socket" = entware ]; then entware=true; fi
+    if ! select_external; then
+        case ${1:-} in boot|ready|status|remove-menu) ;; *) exit 1;; esac
+        socket_unavailable=1
+    fi
+fi
 web=/www/user
 menu=/www/require/modules/menuTree.js
 page=Tailscale_Merlin.asp
@@ -143,13 +156,18 @@ register() {
 
     sync_menu install || exit 1
     flock -u 8
-    cru a TailscaleStatus "* * * * * /jffs/scripts/tailscale-merlin rotate-log; $dir/ui.sh status"
+    if $external; then
+        cru a TailscaleStatus "* * * * * $dir/ui.sh status"
+    else
+        cru a TailscaleStatus "* * * * * /jffs/scripts/tailscale-merlin rotate-log; $dir/ui.sh status"
+    fi
     echo "Merlin menu: Advanced Settings > Tailscale ($url)"
 }
 
 # Only publish the fields the page displays. Never serve raw LocalAPI output.
 api() {
-    curl -qfs --max-time 2 --unix-socket /var/run/tailscale/tailscaled.sock \
+    if [ -n "${socket_unavailable:-}" ]; then echo '{}'; return; fi
+    curl -qfs --max-time 2 --unix-socket "$socket" \
         "http://local-tailscaled.sock/localapi/v0/$1" || echo '{}'
 }
 # Only offer main-table networks on Merlin's LAN and WAN interfaces. Static
@@ -237,6 +255,7 @@ connection_status() {
 # Read the saved mount point, not a USB label supplied by the browser. A
 # disconnected drive's mount directory may now report the RAM filesystem.
 migration_target() {
+    if $external; then return; fi
     IFS= read -r volume < /var/run/tailscale-merlin/volume || return 1
     case $volume in
         /jffs) /jffs/scripts/tailscale-merlin usb-available && echo usb;;
@@ -245,6 +264,7 @@ migration_target() {
     esac
 }
 storage_status() {
+    if $external; then return; fi
     run=/var/run/tailscale-merlin
     [ -s "$run/volume" ] || return 0
     IFS= read -r volume < "$run/volume" || return 0
@@ -293,8 +313,16 @@ status() {
     else
         tunnel6=unknown
     fi
+    snapshot=$(connection_status) || return 1
+    info='{}'
+    if $external; then
+        info=$(external_status "$snapshot") || return 1
+        if printf '%s' "$info" | jq -e '.networking=="Userspace"' >/dev/null; then
+            v4= v6= tunnel_routes='[]' tunnel6=netstack
+        fi
+    fi
     # Escape markup in health messages before serving the JSON as an ASP file.
-    connection_status | jq -re --argjson warning "${1:-null}" --argjson choices "$choices" --arg choiceKey "$(route_key "$choices")" --arg v4 "$v4" --arg v6 "$v6" \
+    printf '%s' "$snapshot" | jq -re --argjson info "$info" --argjson warning "${1:-null}" --argjson choices "$choices" --arg choiceKey "$(route_key "$choices")" --arg v4 "$v4" --arg v6 "$v6" \
         --arg bits "$(cat /var/run/tailscale-merlin/bits 2>/dev/null || :)" --arg storage "$(storage_status)" --arg migrationTarget "$(migration_target 2>/dev/null || :)" --argjson tunnelRoutes "$tunnel_routes" \
         --argjson checked "$(file_time /jffs/tailscale/last-check)" --argjson updated "$(file_time /jffs/tailscale/current)" \
         --arg tunnel6 "$tunnel6" --argjson bridge "$bridge" \
@@ -311,9 +339,9 @@ status() {
              select(. != "Tailscale is stopped." or ($s.BackendState != "NeedsLogin" and $s.BackendState != "Stopped")) |
              gsub("https://login[.]tailscale[.]com/a/[^[:space:]]+"; "[sign-in link]")],
          ip: ([$s.TailscaleIPs[]? | select(contains(":") | not)][0]),
-         ip6: (if $active6 then $ip6 else null end),
+         ip6: (if $active6 or $tunnel6=="netstack" then $ip6 else null end),
          mediaBridge: $bridge,
-         ip6State: (if $tunnel6 == "routerDisabled" or $tunnel6 == "disabled" or $tunnel6 == "unknown" then $tunnel6
+         ip6State: (if $tunnel6=="netstack" then null elif $tunnel6 == "routerDisabled" or $tunnel6 == "disabled" or $tunnel6 == "unknown" then $tunnel6
              elif $active6 then "active" elif $ip6 then "inactive" else null end),
          choices: $choices, choiceKey: $choiceKey, routes: $routes, routeKey: $routeKey, acceptRoutes: $prefs.acceptRoutes,
          localConflicts: [$choices[] | select(.kind=="LAN" or .kind=="WAN") | .cidr as $net |
@@ -324,7 +352,7 @@ status() {
          forwardingDisabled: [
              if $v4 == "0" and any($routes[]; contains(":") | not) then "IPv4" else empty end,
              if $v6 == "0" and any($routes[]; contains(":")) then "IPv6" else empty end
-         ]} + (if $warning then {routeWarning:$warning} else {} end) | @json | gsub("<"; "\\u003c")
+         ]} + $info + (if $warning then {routeWarning:$warning} else {} end) | @json | gsub("<"; "\\u003c")
     ' > "$web/tailscale-merlin.$$.asp"
     mv "$web/tailscale-merlin.$$.asp" "$web/tailscale-merlin.asp"
 }
@@ -367,6 +395,7 @@ forward() {
 # Merlin can depend on forwarding even if we switched it on first. Only undo
 # our own change in Access Point or Media Bridge mode, never in Router mode.
 release_forwarding() {
+    if $external; then return; fi
     rm -f /jffs/tailscale/forward-lan
     [ -f "$run/forwarding" ] || return 0
     read_mode || return 0
@@ -404,19 +433,25 @@ route() {
     run=/var/run/tailscale-merlin
     exec 7>"$run/route.lock"
     flock -x 7
-    api 'status?peers=false' | jq -e '.BackendState=="Running"' >/dev/null || exit 1
+    live=$(api 'status?peers=false' | jq -er 'select(.BackendState=="Running") |
+        if .TUN==false then "userspace" else "kernel" end') || exit 1
     request=$1
     # A request ID distinguishes this response from an earlier cancelled Apply.
     case $request in r[0-9]*_*) request=${request#*_};; esac
     reviewed=
     case $request in y*_*) reviewed=${request%%_*}; request=${request#*_};; esac
+    config_key=
+    case $request in t*_*)
+        config_key=${request%%_*}; config_key=${config_key#t}; request=${request#*_}
+        $external && printf '%s\n' "$config_key" | grep -Eq '^[0-9a-f]{12}$' || exit 1;;
+    esac
     accept=${request%%_*}
     read_mode || exit 1
     detected=$(detected_subnets) || exit 1
     prefs=$(route_prefs) || exit 1
     routes=$(printf '%s' "$prefs" | jq -ce '.routes') || exit 1
     choices=$(subnet_choices "$routes" "$detected") || exit 1
-    bits=
+    bits= selected=null
     action=$1
     set --
     case $request in
@@ -432,7 +467,9 @@ route() {
         [01]) ;;
         *) exit 1;;
     esac
-    if [ "$accept" = 1 ] || { [ "$accept" = k ] && printf '%s' "$prefs" | jq -e '.acceptRoutes' >/dev/null; }; then
+    accepting=$accept
+    if [ "$accept" = k ] && printf '%s' "$prefs" | jq -e '.acceptRoutes' >/dev/null; then accepting=1; fi
+    if [ "$live" = kernel ] && [ "$accepting" = 1 ]; then
         conflicts=$(route_conflicts "$choices" "$bits" "$accept") || exit 1
         if [ "$conflicts" != '[]' ]; then
             # Do not let an earlier confirmation cover a different change or peer.
@@ -444,6 +481,14 @@ route() {
                 return
             fi
         fi
+    fi
+    if $external; then
+        if ! external_routes "$selected"; then
+            status "$(jq -cn --arg action "start_tailscaleroutes_$action" '{action:$action,failed:true}')"
+            exit 1
+        fi
+        status
+        return
     fi
     case $accept in
         1) set -- "$@" --accept-routes=true;;
@@ -493,7 +538,8 @@ connection() {
         resume:Stopped) want=true;;
         *) status; exit 1;;
     esac
-    if ! curl -qfs --max-time 5 --unix-socket /var/run/tailscale/tailscaled.sock \
+    if $external && [ "$1" = pause ] && keepalive; then status; exit 1; fi
+    if ! curl -qfs --max-time 5 --unix-socket "$socket" \
         -X PATCH -H 'Content-Type: application/json' -d "{\"WantRunningSet\":true,\"WantRunning\":$want}" \
         http://local-tailscaled.sock/localapi/v0/prefs >/dev/null; then
         logger -t TailscaleUpdate "Could not $1 Tailscale"
@@ -522,7 +568,9 @@ logout() {
     flock -n 7 || exit 1
     flock -x 8
     api 'status?peers=false' | jq -e '.BackendState=="Running" or .BackendState=="Stopped"' >/dev/null || exit 1
-    if ! /jffs/scripts/tailscale-merlin cli logout; then
+    if $external; then
+        curl -qfs --max-time 5 --unix-socket "$socket" -X POST http://local-tailscaled.sock/localapi/v0/logout >/dev/null || exit 1
+    elif ! /jffs/scripts/tailscale-merlin cli logout; then
         logger -t TailscaleUpdate 'Tailscale logout failed'
         status
         exit 1
@@ -556,7 +604,7 @@ registration_error() {
 }
 
 interactive_login() {
-    curl -qfs --max-time 5 --unix-socket /var/run/tailscale/tailscaled.sock \
+    curl -qfs --max-time 5 --unix-socket "$socket" \
         -X POST http://local-tailscaled.sock/localapi/v0/login-interactive >/dev/null
 }
 
@@ -588,7 +636,15 @@ setup() {
             routes='[]'
             key=;;
     esac
-    /jffs/scripts/tailscale-merlin cli set "$@" >/dev/null 2>&1 || registration_error prefs
+    if $external; then
+        # No automatic DNS, update or forwarding policy for somebody else's daemon.
+        case $request in c*)
+            curl -qfs --max-time 5 --unix-socket "$socket" -X PATCH -H 'Content-Type: application/json' \
+                -d '{"AdvertiseRoutesSet":true,"AdvertiseRoutes":[]}' http://local-tailscaled.sock/localapi/v0/prefs >/dev/null || registration_error prefs;;
+        esac
+    else
+        /jffs/scripts/tailscale-merlin cli set "$@" >/dev/null 2>&1 || registration_error prefs
+    fi
     [ "$(advertised_routes)" = "$routes" ] || registration_error prefs
     if [ "$routes" = '[]' ]; then
         release_forwarding
@@ -626,6 +682,9 @@ setup() {
     status
 }
 
+if $external; then
+    case ${1:-} in forward|restart|restore) exit 1;; esac
+fi
 case ${1:-} in
     forward) forward "$2";;
     route) route "$2";;

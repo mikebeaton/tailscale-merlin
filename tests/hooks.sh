@@ -21,10 +21,10 @@ case ${0##*/} in
         if [ "$2" = "${FAIL_KEY:-}" ]; then echo am_addons; exit 1; fi
         case $2 in jffs2_scripts) echo 1;; rc_support) echo am_addons;; sw_mode) echo "${MODE:-3}";; wlc_psta) echo "${PSTA:-1}";; *) echo 0;; esac;;
     blkid) echo "dev: UUID=\"${USB_ID:-abcd}\"";;
-    pidof) exit 1;;
+    pidof) cat "$ROOT/pids" 2>/dev/null || exit 1;;
     mount) ln -f "$3" "$4" && echo "tmpfs $4 tmpfs rw" >> "$ROOT/proc/mounts";;
     umount) rm "$1" && cp "$ROOT/stock" "$1" && sed '/menuTree/d' "$ROOT/proc/mounts" > "$ROOT/new" && mv "$ROOT/new" "$ROOT/proc/mounts";;
-    curl) echo '{"BackendState":"Running","AdvertiseRoutes":[]}';;
+    curl) echo '{"BackendState":"Running","AdvertiseRoutes":[],"RouteAll":false,"TUN":true,"Version":"1.2.3"}';;
     cru) echo "$*" >> "$ROOT/jobs";;
     flock|logger|ip) :;;
     *) exit 1;;
@@ -39,6 +39,7 @@ for cmd in sh uname hexdump nvram blkid pidof mount umount curl cru flock logger
 sed -e 's|^#!/bin/sh$|#!/bin/bash|' -e "s@/tmp/@$root/tmp/@g" \
     -e "s@/jffs/@$root/jffs/@g" -e "s@/var/run/@$root/var/run/@g" \
     -e "s@/www/@$root/www/@g" -e "s@/proc/@$root/proc/@g" -e "s@/dev/tty@$root/dev/tty@g" \
+    -e 's/\[ -S "\$1" \]/[ -f "$1" ]/' -e "s@/opt/bin/@$root/opt/bin/@g" \
     -e "s@^export PATH=@export PATH=$root/bin:@" \
     -e '/^volumes() /c\
 volumes() { echo "/dev/sda1 $ROOT/tmp/mnt/USB ext4 rw"; }' \
@@ -80,6 +81,7 @@ for mount in 'ext4 ro' 'tmpfs rw'; do
 done
 echo '/dev/mmcblk0p3 /jffs ext4 rw,relatime' > "$root/proc/mounts"
 install_test
+grep -Fq '<div class="credit">Tailscale integration provided by ' "$web/Tailscale_Merlin.asp"
 sed 's/ext4 rw/ext4 ro/' "$root/proc/mounts" > "$root/readonly"
 mv "$root/readonly" "$root/proc/mounts"
 if "$service" check 2> "$root/err"; then exit 1; fi
@@ -255,3 +257,58 @@ for scenario in keep router unmarked; do
     [ ! -e "$service" ] && [ ! -e "$run/forwarding" ] && [ "$(cat "$forward")" = 1 ] || exit 1
 done
 [ ! -e "$root/wrong-shell" ]
+
+# A separately managed daemon using the standard socket. Simulate Linux's
+# listening socket and file descriptors with a regular file and symlink.
+socket=$root/var/run/tailscale/tailscaled.sock
+mkdir -p "${socket%/*}" "$root/proc/42/fd" "$root/proc/net"
+touch "$socket"
+echo 'Uid: 0 0 0 0' > "$root/proc/42/status"
+echo "a b c 00010000 0001 01 123 $socket" > "$root/proc/net/unix"
+echo '42 43' > "$root/pids"
+if install_test 2> "$root/err"; then exit 1; fi
+echo 42 > "$root/pids"
+if install_test 2> "$root/err"; then exit 1; fi
+ln -s 'socket:[123]' "$root/proc/42/fd/9"
+echo n > "$root/dev/tty"
+if install_test 2> "$root/err"; then exit 1; fi
+grep -q 'Installation cancelled' "$root/err"
+[ ! -e "$addon" ] && [ ! -e "$service" ] || exit 1
+: > "$root/jobs"
+: > "$root/started"
+echo y > "$root/dev/tty"
+install_test
+[ "$(cat "$addon/external")" = "$socket" ]
+grep -Fq '<div class="credit">Tailscale WebUI provided by ' "$web/Tailscale_Merlin.asp"
+[ ! -e "$addon/flash.sh" ] && [ ! -e "$addon/migrate.sh" ] || exit 1
+jq -e '.external and .networking=="Kernel" and .storage=="Existing installation"' "$web/tailscale-merlin.asp" >/dev/null
+for op in update start stop restart migrate repair cli; do
+    if "$service" "$op" 2> "$root/err"; then exit 1; fi
+done
+for op in forward restore restart; do
+    if "$addon/ui.sh" "$op" 2> "$root/err"; then exit 1; fi
+done
+rm "$root/pids"
+install_test
+jq -e '.external and .state=="Unavailable"' "$web/tailscale-merlin.asp" >/dev/null
+echo 42 > "$root/pids"
+"$addon/ui.sh" status
+jq -e '.external and .state=="Running"' "$web/tailscale-merlin.asp" >/dev/null
+"$service" uninstall > "$root/out"
+[ ! -e "$addon" ] && [ ! -e "$service" ] && [ ! -s "$root/started" ] || exit 1
+if grep -Eq 'TailscaleUpdate|rotate-log' "$root/jobs"; then exit 1; fi
+[ -e "$socket" ] && [ ! -e "$state/current" ] && [ "$(cat "$forward")" = 1 ] || exit 1
+cmp "$root/before" "$scripts/post-mount"
+
+# Even on the standard socket, the Entware executable identifies its owner.
+mkdir -p "$root/opt/bin"
+touch "$root/opt/bin/tailscaled"
+ln "$root/opt/bin/tailscaled" "$root/proc/42/exe"
+install_test
+[ "$(cat "$addon/external")" = entware ]
+jq -e '.storage=="Entware"' "$web/tailscale-merlin.asp" >/dev/null
+rm "$root/proc/42/exe"
+"$addon/ui.sh" status
+jq -e '.external and .state=="Unavailable"' "$web/tailscale-merlin.asp" >/dev/null
+"$service" uninstall > "$root/out"
+[ -e "$root/opt/bin/tailscaled" ]
