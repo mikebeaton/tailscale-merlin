@@ -92,6 +92,7 @@ let detectedLAN = '';
 let subnetBoxes = [];
 let routeKey = '';
 let pendingLogin = null;
+let clearedIPv4 = false;
 let expiryTimer;
 let statusTimer;
 let refreshing;
@@ -204,6 +205,7 @@ async function startRegistration(choice, reviewed) {
             }
             // The next status poll may not yet reflect the confirmed withdrawal.
             if (choice === 'c') {
+                clearedIPv4 = savedRoutes.some(route => !route.includes(':'));
                 savedRoutes = [];
                 routeKey = '';
             }
@@ -271,7 +273,12 @@ async function applyChange(action, note, message, done, onConflict, recovery) {
         }
         return onConflict(warning);
     }
-    if (result) return refreshTailscaleStatus(result);
+    if (result) {
+        const withdrewIPv4 = action.startsWith('start_tailscaleroutes_') && savedRoutes.some(route => !route.includes(':'));
+        const updated = await refreshTailscaleStatus(result);
+        if (updated && (withdrewIPv4 || action === 'start_tailscalelogout')) offerRemoval(result);
+        return updated;
+    }
     if (restarting) {
         note.className = 'warning';
         note.textContent = 'IPv6 activation not confirmed. Refresh status to check.';
@@ -282,6 +289,16 @@ async function applyChange(action, note, message, done, onConflict, recovery) {
     } else {
         note.textContent = 'Change not confirmed. Refresh status from the LAN to check.';
     }
+}
+function offerRemoval(data) {
+    if (!data.forwardingCanDisable || !data.forwardingOwned || data.routes.some(route => !route.includes(':') || route === '::/0')) return;
+    const dialog = document.getElementById('ts-forward-dialog');
+    document.getElementById('ts-remove-forwarding').onclick = () => {
+        dialog.close();
+        return applyChange('start_tailscaleunforward', document.getElementById('ts-apply-note'),
+            'Removing IPv4 forwarding…', snapshot => snapshot.forwardingOwned === false || snapshot.forwardingError);
+    };
+    dialog.showModal();
 }
 function changeConnection(action) {
     if (action === 'restart') {
@@ -552,15 +569,23 @@ function refreshTailscaleStatus(snapshot) {
             if (data.forwardingDisabled && data.forwardingDisabled.length) {
                 get('forwarding').textContent = ' · ' + data.forwardingDisabled.join(' and ') + ' forwarding disabled';
             }
-            get('enable').hidden = !!data.external || !(running && routeKey && data.choices?.some(c => c.selected && !c.cidr.includes(':')) &&
+            get('enable').hidden = (data.external && data.networking !== 'Kernel') || !(running && routeKey && data.choices?.some(c => c.selected && !c.cidr.includes(':')) &&
                 data.forwardingDisabled?.includes('IPv4'));
             get('enable').onclick = () => {
-                if (!window.confirm('Enable IPv4 forwarding system-wide on this router?')) return;
+                if (!window.confirm('Enable IPv4 forwarding system-wide on this router now and at startup?')) return;
                 const event = 'start_tailscalefwd_' + routeKey;
                 return applyChange(event, get('apply-note'), 'Enabling IPv4 forwarding…', snapshot =>
                     snapshot.state === 'Running' && snapshot.routeKey === routeKey &&
-                    Array.isArray(snapshot.forwardingDisabled) && !snapshot.forwardingDisabled.includes('IPv4'));
+                    (snapshot.forwardingError || (Array.isArray(snapshot.forwardingDisabled) && !snapshot.forwardingDisabled.includes('IPv4'))));
             };
+            if (data.forwardingError) {
+                get('apply-note').className = 'warning';
+                get('apply-note').textContent = data.forwardingError;
+            }
+            if (clearedIPv4 && !data.routes.length && data.state !== 'Unavailable') {
+                clearedIPv4 = false;
+                offerRemoval(data);
+            }
             const register = get('register');
             if (data.state !== 'NeedsLogin') {
                 register.hidden = true;
@@ -663,6 +688,14 @@ function refreshTailscaleStatus(snapshot) {
     <div class="actions">
         <button type="button" class="button_gen" onclick="document.getElementById('ts-choice').close()">Cancel</button>
         <button type="button" class="button_gen" id="ts-confirm">Register</button>
+    </div>
+</dialog>
+<dialog class="ts-dialog content_bg web_frame" id="ts-forward-dialog" aria-labelledby="ts-forward-title">
+    <h2 id="ts-forward-title">Remove IPv4 forwarding?</h2>
+    <p>tailscale-merlin enabled IPv4 forwarding on this router. Tailscale no longer needs it, but other services may now depend on it.</p>
+    <div class="actions">
+        <button type="button" class="button_gen" onclick="document.getElementById('ts-forward-dialog').close()">Keep enabled</button>
+        <button type="button" class="button_gen" autofocus id="ts-remove-forwarding">Remove</button>
     </div>
 </dialog>
 <dialog class="ts-dialog content_bg web_frame" id="ts-userspace-dialog" aria-labelledby="ts-userspace-title">

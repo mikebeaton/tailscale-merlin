@@ -3,13 +3,11 @@
 if [ "${0##*/}" = uninstall.sh ]; then exec /jffs/scripts/tailscale-merlin uninstall; fi
 
 . "$addon/nvram.sh"
+. "$addon/forwarding.sh"
 
-owns_forwarding() {
-    [ -f "$run/forwarding" ] && read_mode || return 1
-    case $sw_mode:$wlc_psta in
-        3:0|3:1) [ "$(cat /proc/sys/net/ipv4/ip_forward)" = 1 ];;
-        *) return 1;;
-    esac
+can_remove_forwarding() {
+    owns_forwarding || return 1
+    if $external; then "$addon/ui.sh" can-remove; fi
 }
 
 ask_yes_no() {
@@ -36,12 +34,13 @@ confirm_uninstall() {
         echo 'Cancelled.'
         exit 1
     fi
-    restore_forwarding=false
-    if ! $external && owns_forwarding; then
-        echo 'tailscale-merlin enabled IPv4 forwarding during this boot.'
-        echo 'Choose n to leave it on if another service needs it. Either choice uninstalls Tailscale.'
-        if ask_yes_no 'Turn off IPv4 forwarding (recommended)? [Y/n]' y; then
-            restore_forwarding=true
+    drop_forwarding=
+    if can_remove_forwarding && read_mode; then
+        if [ "$sw_mode" = 1 ]; then
+            drop_forwarding=automatic
+        elif can_disable_live; then
+            echo 'tailscale-merlin enabled IPv4 forwarding on this router. Other services may now depend on it.'
+            if ask_yes_no 'Disable IPv4 forwarding? [Y/n]' y; then drop_forwarding=confirmed; fi
         fi
     fi
     exec 4<&-
@@ -101,12 +100,12 @@ uninstall() {
         if pidof tailscaled >/dev/null; then fail 'A tailscaled process is still running'; fi
         if [ -f "$state/moving" ]; then finish_move; fi
         if [ "$uuid" = flash ]; then flash_remove; fi
-        if $restore_forwarding && owns_forwarding; then
-            echo 0 > /proc/sys/net/ipv4/ip_forward || echo 'Reboot to restore normal IPv4 forwarding.'
-        fi
         rm -f "$run/forwarding" "$run/bits" "$run/volume" "$run/storage-error" "$run/flash-min"
         cru d "$job"
         cru d TailscaleLog
+    fi
+    if [ -n "$drop_forwarding" ]; then
+        can_remove_forwarding && remove_forwarding "$drop_forwarding" || echo 'Could not safely remove IPv4 forwarding. Check init-start.'
     fi
     apply_hooks remove
     if ! "$addon/ui.sh" remove-menu "$tmp"; then
@@ -117,7 +116,7 @@ uninstall() {
     fi
     if $external; then
         rm -f "$web/tailscale-register.asp" "$web/tailscale-merlin.asp"
-        rm -f "$addon/Tailscale_Merlin.asp" "$addon/ui.sh" "$addon/nvram.sh" "$addon/hooks.sh" \
+        rm -f "$addon/Tailscale_Merlin.asp" "$addon/ui.sh" "$addon/forwarding.sh" "$addon/nvram.sh" "$addon/hooks.sh" \
             "$addon/external.sh" "$addon/uninstall.sh" "$service" "$addon/external"
         rmdir "$addon" 2>/dev/null || echo "Left unrecognised files in $addon for you to review."
         echo 'WebUI removed. Tailscale is still managed by the existing installation.'
@@ -127,7 +126,7 @@ uninstall() {
     clean_state
     rm -f "$state/current" "$state/current.new" "$state/moving.new" "$state/last-check" "$state/forward-lan" "$state/tailscaled.state" \
         "$state/derpmap.cached.json" "$state/tailscaled.log.conf" "$state/tailscaled.log1.txt" "$state/tailscaled.log2.txt"
-    rm -f "$addon/Tailscale_Merlin.asp" "$addon/ui.sh" "$addon/nvram.sh" "$addon/hooks.sh" "$addon/flash.sh" "$addon/migrate.sh" "$addon/uninstall.sh" "$service"
+    rm -f "$addon/Tailscale_Merlin.asp" "$addon/ui.sh" "$addon/forwarding.sh" "$addon/nvram.sh" "$addon/hooks.sh" "$addon/flash.sh" "$addon/migrate.sh" "$addon/uninstall.sh" "$service"
     for dir in "$base" "$state" "$addon"; do
         rmdir "$dir" 2>/dev/null || echo "Left unrecognised files in $dir for you to review."
     done
