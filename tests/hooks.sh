@@ -239,6 +239,9 @@ cmp "$root/before" "$scripts/post-mount"
 [ "$(ls -ld "$scripts/post-mount" | cut -c1-10)" = '-rwxr-x---' ]
 sed '/tailscale-merlin/d' "$root/after" | cmp - "$scripts/unmount"
 grep -Fxq 'd TailscaleStatus' "$root/jobs"
+if grep -q '^a TailscaleStatus ' "$root/jobs"; then exit 1; fi
+grep -Fxq "a TailscaleLog * * * * * $service rotate-log" "$root/jobs"
+grep -Fxq 'd TailscaleLog' "$root/jobs"
 grep -Fxq 'd TailscaleUpdate' "$root/jobs"
 # Declining forwarding cleanup still uninstalls. No question for a router
 # outside AP and Media Bridge modes, or if forwarding was already on before us.
@@ -296,7 +299,8 @@ echo 42 > "$root/pids"
 jq -e '.external and .state=="Running"' "$web/tailscale-merlin.asp" >/dev/null
 "$service" uninstall > "$root/out"
 [ ! -e "$addon" ] && [ ! -e "$service" ] && [ ! -s "$root/started" ] || exit 1
-if grep -Eq 'TailscaleUpdate|rotate-log' "$root/jobs"; then exit 1; fi
+grep -Fxq 'd TailscaleStatus' "$root/jobs"
+if grep -q '^a ' "$root/jobs"; then exit 1; fi
 [ -e "$socket" ] && [ ! -e "$state/current" ] && [ "$(cat "$forward")" = 1 ] || exit 1
 cmp "$root/before" "$scripts/post-mount"
 

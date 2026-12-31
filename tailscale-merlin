@@ -312,8 +312,15 @@ if [ -f "$addon/external" ]; then
 fi
 case ${1:-} in
     boot)
-        if [ "${2:-}" = installer ]; then installing=yes; fi
-        if ! $external; then cru a "$job" "0 4 * * * $self update"; fi
+        if [ "${2:-}" = installer ]; then
+            installing=yes
+            # Older installations refreshed the WebUI even with no viewers.
+            cru d TailscaleStatus
+        fi
+        if ! $external; then
+            cru a "$job" "0 4 * * * $self update"
+            cru a TailscaleLog "* * * * * $self rotate-log"
+        fi
         ui=/jffs/addons/tailscale-merlin/ui.sh
         if [ -x "$ui" ]; then
             if [ "$hook" = services-start ]; then

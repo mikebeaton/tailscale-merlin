@@ -106,9 +106,9 @@ uninstall() {
         fi
         rm -f "$run/forwarding" "$run/bits" "$run/volume" "$run/storage-error" "$run/flash-min"
         cru d "$job"
+        cru d TailscaleLog
     fi
     apply_hooks remove
-    cru d TailscaleStatus
     if ! "$addon/ui.sh" remove-menu "$tmp"; then
         echo 'Could not safely remove the Tailscale menu entry. Reboot to clear it.'
     fi

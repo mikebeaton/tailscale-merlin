@@ -69,8 +69,18 @@ async function showTailscale() {
     current_url = location.pathname;
     document.form.current_page.value = document.form.next_page.value = location.pathname.slice(1);
     show_menu();
-    // Only on first load: ask Merlin for one new snapshot if the cache is unusable.
-    if (!await refreshTailscaleStatus()) await refreshNow();
+    // Only a visible page needs periodic status checks. Actions and registration
+    // publish their own snapshots, so their faster polls remain read-only.
+    let minuteTimer;
+    function visibilityChanged() {
+        clearInterval(minuteTimer);
+        clearTimeout(statusTimer);
+        if (document.hidden) return;
+        minuteTimer = setInterval(refreshNow, 60000);
+        return refreshNow();
+    }
+    document.addEventListener('visibilitychange', visibilityChanged);
+    await visibilityChanged();
 }
 async function requestService(action, signal) {
     const response = await fetch('/applyapp.cgi', {method:'POST', signal,
@@ -84,6 +94,8 @@ let routeKey = '';
 let pendingLogin = null;
 let expiryTimer;
 let statusTimer;
+let refreshing;
+let displayedAt;
 let applying = false;
 async function readLogin(signal) {
     const response = await fetch('/user/tailscale-register.asp', {cache:'no-store', signal});
@@ -176,6 +188,7 @@ async function startRegistration(choice, reviewed) {
     // Bound the entire exchange, including stalled HTTP requests.
     const signal = AbortSignal.timeout(35000);
     try {
+        if (refreshing) await refreshing;
         await requestService('start_tailscalereg_' + request, signal);
         while (!signal.aborted) {
             await new Promise(resolve => setTimeout(resolve, 1000));
@@ -216,9 +229,11 @@ async function startRegistration(choice, reviewed) {
 }
 // Merlin queues the request. Wait for the daemon's snapshot to confirm it.
 async function applyChange(action, note, message, done, onConflict, recovery) {
+    // A click during an automatic refresh must not be silently dropped.
+    if (refreshing) await refreshing;
+    if (applying) return;
     const controls = ['pause','unregister','apply','accept','enable','restart']
         .map(id => document.getElementById('ts-' + id)).concat(subnetBoxes);
-    if (applying || document.getElementById('ts-refresh').disabled) return;
     clearTimeout(statusTimer);
     applying = true;
     const enabled = controls.filter(control => !control.disabled);
@@ -416,7 +431,6 @@ function configureSubnets(data) {
         } else {
             note.textContent = 'Approval status unknown.';
         }
-        statusTimer = setTimeout(() => refreshTailscaleStatus(), 15000);
     }
 }
 function snapshotDate(seconds) {
@@ -436,16 +450,23 @@ async function readStatus(signal) {
     return response.json();
 }
 async function refreshNow() {
+    if (document.hidden || refreshing || applying || document.getElementById('ts-register').disabled) return;
+    clearTimeout(statusTimer);
     const button = document.getElementById('ts-refresh');
-    const note = document.getElementById('ts-refresh-note');
-    if (button.disabled || applying) return;
     button.disabled = true;
+    refreshing = requestSnapshot();
+    try { await refreshing; }
+    finally { refreshing = null; button.disabled = false; }
+}
+async function requestSnapshot() {
+    const note = document.getElementById('ts-refresh-note');
     note.textContent = '';
+    let previous;
     try {
         // Merlin queues service events. Compare against the router's current
         // snapshot, not the potentially much older one displayed in this tab.
         const signal = AbortSignal.timeout(10000);
-        const previous = await readStatus(signal).catch(() => null);
+        previous = await readStatus(signal).catch(() => null);
         await requestService('start_tailscalestatus', signal);
         while (!signal.aborted) {
             await new Promise(resolve => setTimeout(resolve, 500));
@@ -455,8 +476,8 @@ async function refreshNow() {
                 return;
             }
         }
-    } catch (error) { /* Keep the previous snapshot and its timestamp. */ }
-    finally { button.disabled = false; }
+    } catch (error) { /* Fall back to the last snapshot if still usable. */ }
+    if (!displayedAt || Date.now() - displayedAt > 180000) await refreshTailscaleStatus(previous || {});
     note.textContent = 'Refresh failed.';
 }
 // Merlin's state.js owns refreshStatus(xhr) for its /ajax_status.xml poll.
@@ -477,6 +498,7 @@ function refreshTailscaleStatus(snapshot) {
             if (applying) return;
             const time = snapshotDate(data?.time);
             if (!time || Date.now() - time > 180000 || !Array.isArray(data.routes) || !data.state) throw Error('Invalid or stale status');
+            displayedAt = time;
             get('time').textContent = 'Status as of: ' + time.toLocaleTimeString();
             get('refresh-note').textContent = '';
             savedRoutes = data.routes;
@@ -553,7 +575,9 @@ function refreshTailscaleStatus(snapshot) {
             } else if (pendingLogin && ((pendingLogin.routeKey || '') !== routeKey || !validLogin(pendingLogin))) {
                 setLogin(null);
             }
-            if (['NeedsLogin', 'NeedsMachineAuth', 'Starting', 'NoState'].includes(data.state)) statusTimer = setTimeout(refreshTailscaleStatus, 3000);
+            if (!document.hidden && ['NeedsLogin', 'NeedsMachineAuth', 'Starting', 'NoState'].includes(data.state)) {
+                statusTimer = setTimeout(refreshTailscaleStatus, 3000);
+            }
             return data.state !== 'Unavailable';
         }).catch(() => {
             if (applying) return;
@@ -567,6 +591,7 @@ function refreshTailscaleStatus(snapshot) {
             get('accept-note').textContent = '';
             get('apply').disabled = true;
             setLogin(null);
+            displayedAt = null;
             get('time').textContent = 'Status as of: n/a';
             get('status').className = 'warning';
             get('status').textContent = 'Status unavailable';

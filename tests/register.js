@@ -142,8 +142,9 @@ async function testPageLoad() {
         const merlinRefresh = () => {};
         const ctx = {
             refreshStatus:merlinRefresh, show_menu() {}, location:{pathname:'/user/Tailscale_Merlin.asp'},
-            document:{form:{current_page:{}, next_page:{}}, ...mockDocument(fields)},
+            document:{form:{current_page:{}, next_page:{}}, addEventListener() {}, ...mockDocument(fields)},
             AbortSignal, URLSearchParams, clearTimeout() {}, setTimeout(fn) { fn(); },
+            setInterval() {}, clearInterval() {},
             async fetch(path, options) {
                 if (path === '/applyapp.cgi') {
                     const action = options.body.get('rc_service');
@@ -157,14 +158,79 @@ async function testPageLoad() {
         vm.runInNewContext(script, ctx);
         await ctx.showTailscale();
         assert.equal(ctx.refreshStatus, merlinRefresh);
-        assert.deepEqual(actions, initial === good ? [] : ['start_tailscalestatus']);
+        assert.deepEqual(actions, ['start_tailscalestatus']);
         assert.equal(fields['ts-status'].textContent, 'Online');
         await ctx.refreshTailscaleStatus({time:'bad'});
         assert.equal(fields['ts-time'].textContent, 'Status as of: n/a');
         assert.equal(fields['ts-status'].className, 'warning');
         assert.equal(ctx.updateTime(1e30), 'n/a');
-        assert.equal(actions.length, initial === good ? 0 : 1);
+        assert.equal(actions.length, 1);
     }
+}
+async function testVisiblePage() {
+    const {ctx, fields, data, box} = await reload(null);
+    Object.assign(ctx, {show_menu() {}, location:{pathname:'/user/Tailscale_Merlin.asp'}, URLSearchParams});
+    let minute, fast, visibility, failed = false;
+    const actions = [];
+    Object.assign(ctx.document, {form:{current_page:{}, next_page:{}}, hidden:true,
+        addEventListener(name, fn) { assert.equal(name, 'visibilitychange'); visibility = fn; }});
+    ctx.setInterval = (fn, ms) => { assert.equal(ms, 60000); assert(!minute); return minute = fn; };
+    ctx.clearInterval = id => { if (id === minute) minute = null; };
+    ctx.setTimeout = (fn, ms) => {
+        if (ms === 3000) return fast = fn;
+        assert([500,1000].includes(ms)); fn();
+    };
+    ctx.clearTimeout = id => { if (id === fast) fast = null; };
+    ctx.fetch = async (path, options) => {
+        if (path === '/applyapp.cgi') {
+            const action = options.body.get('rc_service');
+            actions.push(action);
+            if (failed) throw Error('Offline');
+            if (action === 'start_tailscalepause') data.state = 'Stopped';
+            data.time++;
+            return {json:async () => ({run_service:action})};
+        }
+        return {json:async () => path.endsWith('register.asp') ? null : {...data}};
+    };
+    await ctx.showTailscale();
+    assert(!minute && !actions.length);
+    ctx.document.hidden = false;
+    await visibility();
+    assert(minute && fast);
+    await fast(); // Waiting for login only reads status, not the service queue.
+    assert.deepEqual(actions, ['start_tailscalestatus']);
+    Object.assign(data, {state:'Running', online:true, canPause:true, acceptRoutes:false,
+        ...subnetData([lanCIDR]), unapproved:[lanCIDR]});
+    await fast();
+    assert(!fast && minute && actions.length === 1);
+    assert.match(fields['ts-route-note'].textContent, /not yet allowed/);
+    box().checked = false; box().onchange();
+    data.unapproved = [];
+    await minute();
+    assert(!box().checked && !fields['ts-apply'].disabled);
+    assert.equal(fields['ts-route-note'].textContent, '');
+    assert.equal(actions.length, 2);
+    ctx.document.hidden = true;
+    await visibility();
+    assert(!minute && !fast);
+    ctx.document.hidden = false;
+    failed = true;
+    await visibility();
+    assert.equal(actions.length, 3);
+    assert.match(fields['ts-refresh-note'].textContent, /failed/);
+    failed = false;
+    ctx.window.confirm = () => true;
+    await Promise.all([minute(), ctx.changeConnection('pause')]);
+    assert.deepEqual(actions.slice(3), ['start_tailscalestatus','start_tailscalepause']);
+    assert.equal(fields['ts-status'].textContent, 'Paused');
+    await minute();
+    assert.equal(actions.length, 6);
+    data.state = 'NeedsLogin';
+    await minute();
+    assert(fast);
+    ctx.document.hidden = true;
+    await visibility();
+    assert(!fast && !minute);
 }
 async function testRefresh() {
     const {ctx, fields, data, box} = await reload(null);
@@ -544,6 +610,7 @@ async function testControls() {
     await testRouteWarning(true,null,'timeout');
     await testRouteWarning(false,'mac','disconnect');
     await testPageLoad();
+    await testVisiblePage();
     await testRefresh();
     const until = Date.now()/1000 + 45;
     const restored = await reload({url,until});

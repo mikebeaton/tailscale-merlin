@@ -156,11 +156,6 @@ register() {
 
     sync_menu install || exit 1
     flock -u 8
-    if $external; then
-        cru a TailscaleStatus "* * * * * $dir/ui.sh status"
-    else
-        cru a TailscaleStatus "* * * * * /jffs/scripts/tailscale-merlin rotate-log; $dir/ui.sh status"
-    fi
     echo "Merlin menu: Advanced Settings > Tailscale ($url)"
 }
 
