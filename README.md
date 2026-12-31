@@ -9,13 +9,7 @@
 - **Automatic signed updates and rollback.** Daily checks for signed updates from Tailscale’s stable channel. Automatically restore the previous version if an update fails its health check.
 - **Internal key storage and startup integrity checks.** Device keys, configuration and trusted executable checksums stay on the router’s internal flash. Executables are verified before startup.
 
-<p align="center">
-  <a href="docs/tailscale-merlin.png"><img src="docs/tailscale-merlin.png" width="640" alt="Tailscale status and subnet routing under Advanced Settings in Asuswrt-Merlin"></a>
-</p>
-
-<p align="center">
-  <a href="docs/tailscale-merlin-rog.png"><img src="docs/tailscale-merlin-rog.png" width="640" alt="Tailscale status and subnet routing in the Asuswrt-Merlin ROG theme"></a>
-</p>
+<a href="docs/tailscale-merlin.png"><img src="docs/tailscale-merlin.png" width="49%" alt="Tailscale status and subnet routing under Advanced Settings in Asuswrt-Merlin"></a> <a href="docs/tailscale-merlin-rog.png"><img src="docs/tailscale-merlin-rog.png" width="49%" alt="Tailscale status and subnet routing in the Asuswrt-Merlin ROG theme"></a>
 
 ## Install
 
