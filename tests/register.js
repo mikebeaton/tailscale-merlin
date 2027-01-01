@@ -248,14 +248,23 @@ async function testVisiblePage() {
     await fast(); // Waiting for login only reads status, not the service queue.
     assert.deepEqual(actions, ['start_tailscalestatus']);
     Object.assign(data, {state:'Running', online:true, canPause:true, acceptRoutes:false,
-        ...subnetData([lanCIDR]), unapproved:[lanCIDR]});
+        ...subnetData([lanCIDR]), unapproved:[lanCIDR], external:true, tailmon:'Kernel', configKey:key,
+        tailmonSubnets:[], tailmonAccept:true});
     await fast();
     assert(!fast && minute && actions.length === 1);
     assert.match(fields['ts-route-note'].textContent, /not yet allowed/);
+    // These edits initially bring the checkboxes into agreement with TAILMON.
+    const accept = fields['ts-accept'];
     box().checked = false; box().onchange();
+    accept.checked = true; accept.onchange();
+    assert(!fields['ts-tailmon'].textContent && !fields['ts-tailmon-accept'].textContent);
     data.unapproved = [];
+    data.tailmonSubnets = [lanCIDR];
+    data.tailmonAccept = false;
     await minute();
-    assert(!box().checked && !fields['ts-apply'].disabled);
+    assert(!box().checked && accept.checked && !fields['ts-apply'].disabled);
+    assert.match(fields['ts-tailmon'].textContent, /will clear/);
+    assert.match(fields['ts-tailmon-accept'].textContent, /Accept routes disabled/);
     assert.equal(fields['ts-route-note'].textContent, '');
     assert.equal(actions.length, 2);
     ctx.document.hidden = true;
@@ -501,7 +510,7 @@ async function testExternal() {
     const {ctx, fields, data, box} = await reload(null);
     Object.assign(data, {state:'Running', canPause:true, online:true, acceptRoutes:false, external:true,
         version:'1.106.6', bits:'64', storage:'TAILMON', networking:'Userspace',
-        keepalive:true, tailmon:'Kernel', different:true, configKey:key});
+        keepalive:true, tailmon:'Kernel', different:true, tailmonSubnets:[lanCIDR], tailmonAccept:false, configKey:key});
     await ctx.refreshTailscaleStatus();
     const pause = fields['ts-pause'], accept = fields['ts-accept'], apply = fields['ts-apply'];
     assert(pause.disabled && !pause.hidden && !accept.disabled && !box().disabled);
@@ -509,7 +518,9 @@ async function testExternal() {
     assert.equal(fields['ts-version'].textContent, '1.106.6 64-bit · TAILMON · Userspace mode');
     assert(fields['ts-storage-row'].hidden);
     assert.equal(fields['ts-mode-note'].textContent, 'Restart (R) through TAILMON will switch to Kernel');
-    assert.match(fields['ts-tailmon'].textContent, /different/);
+    assert.match(fields['ts-tailmon'].textContent, /different saved advertisements/);
+    assert.equal(fields['ts-tailmon-accept'].textContent, '');
+    assert(!apply.disabled);
     assert(fields['ts-update-info'].hidden && fields['ts-change-storage'].hidden && fields['ts-restart'].hidden);
     const dialog = fields['ts-userspace-dialog'] = {showModal(){ this.open = true; },close(){ this.open = false; }};
     const fetch = ctx.fetch, actions = [];
@@ -520,6 +531,9 @@ async function testExternal() {
         const action = options.body.get('rc_service');
         actions.push(action.replace(/_r[0-9]+_/, '_'));
         data.acceptRoutes = true;
+        data.different = false;
+        data.tailmonSubnets = [];
+        data.tailmonAccept = true;
         return {json:async () => ({run_service:action})};
     };
     await pause.onclick();
@@ -527,7 +541,7 @@ async function testExternal() {
     await apply.onclick();
     assert(dialog.open && !actions.length);
     ctx.cancelRouteChange(dialog);
-    assert(!dialog.open && !accept.checked && apply.disabled && !actions.length);
+    assert(!dialog.open && !accept.checked && !apply.disabled && !actions.length);
     box().checked = true; box().onchange();
     accept.checked = true; accept.onchange();
     await apply.onclick();
@@ -537,14 +551,16 @@ async function testExternal() {
     accept.checked = true; accept.onchange();
     await apply.onclick();
     await fields['ts-accept-anyway'].onclick();
-    assert(!dialog.open && pause.disabled && !accept.disabled);
+    assert(!dialog.open && pause.disabled && !accept.disabled && apply.disabled);
     assert.deepEqual(actions, ['start_tailscaleroutes_t' + key + '_1']);
     assert.match(fields['ts-accept-note'].textContent, /Userspace/);
     data.state = 'Stopped';
+    data.different = true;
     data.networking = 'Kernel';
     await ctx.refreshTailscaleStatus();
     assert.equal(fields['ts-version'].textContent, '1.106.6 64-bit · TAILMON · Kernel mode');
     assert.equal(fields['ts-mode-note'].textContent, '');
+    assert(apply.disabled && !fields['ts-tailmon'].textContent.includes('Apply'));
     await ctx.refreshTailscaleStatus({...data, tailmon:'Userspace'});
     assert.equal(fields['ts-mode-note'].textContent, 'Restart (R) through TAILMON will switch to Userspace');
     assert(!pause.disabled && pause.value === 'Resume');
@@ -553,6 +569,138 @@ async function testExternal() {
         await ctx.refreshTailscaleStatus();
         assert(accept.disabled && box().disabled && apply.disabled);
     }
+}
+// When only TAILMON is behind, the old snapshot already matches every
+// checkbox. Wait for the saved settings too, without an Accept warning.
+async function testTailmonApply() {
+    for (const enabled of [false,true]) {
+        const {ctx, fields, data} = await reload(null);
+        Object.assign(data, {state:'Running', external:true, networking:'Userspace', tailmon:'Userspace',
+            ...subnetData([], ''), acceptRoutes:enabled, different:true, tailmonAccept:!enabled, tailmonSubnets:[], configKey:key});
+        const warning = `TAILMON has Accept routes ${enabled ? 'disabled' : 'enabled'}. Apply will save the setting shown here in TAILMON.`;
+        await ctx.refreshTailscaleStatus({...data, tailmonSubnets:[lanCIDR]});
+        assert.match(fields['ts-tailmon'].textContent, /different saved advertisements/);
+        assert.equal(fields['ts-tailmon-accept'].textContent, warning);
+        await ctx.refreshTailscaleStatus();
+        assert.equal(fields['ts-tailmon'].textContent, '');
+        assert.equal(fields['ts-tailmon-accept'].textContent, warning);
+        if (enabled) assert.match(fields['ts-accept-note'].textContent, /Userspace/);
+        const apply = fields['ts-apply'], accept = fields['ts-accept'];
+        assert(!apply.disabled && !accept.disabled && accept.checked === enabled);
+        accept.checked = !enabled; accept.onchange();
+        assert.equal(fields['ts-tailmon-accept'].textContent, '');
+        assert(!apply.disabled); // Still a change to local tailscale.
+        accept.checked = enabled; accept.onchange();
+        assert.equal(fields['ts-tailmon-accept'].textContent, warning);
+        assert(!apply.disabled);
+        let polls = 0, action;
+        ctx.URLSearchParams = URLSearchParams;
+        ctx.setTimeout = (fn, ms) => { if (ms === 1000) fn(); };
+        ctx.fetch = async (path, options) => {
+            if (path === '/applyapp.cgi') {
+                action = options.body.get('rc_service');
+                return {json:async () => ({run_service:action})};
+            }
+            ++polls;
+            return {json:async () => polls === 1 ? data : {...data, different:false, tailmonAccept:enabled, configKey:'abcdef123456'}};
+        };
+        await apply.onclick();
+        assert.match(action, /^start_tailscaleroutes_r[0-9]+_t123456789abc_k$/);
+        assert.equal(polls, 2);
+        assert(apply.disabled && accept.checked === enabled);
+        assert.equal(fields['ts-tailmon'].textContent, '');
+        assert.equal(fields['ts-tailmon-accept'].textContent, '');
+        for (const state of ['Stopped','NeedsLogin','Unavailable']) {
+            await ctx.refreshTailscaleStatus({...data,state});
+            assert(apply.disabled && !fields['ts-tailmon'].textContent.includes('Apply'));
+            assert.equal(fields['ts-tailmon-accept'].textContent, '');
+        }
+    }
+}
+async function testTailmonSelection() {
+    const {ctx, fields, data, box} = await reload(null);
+    const other = '192.168.60.0/24';
+    Object.assign(data, {state:'Running', external:true, networking:'Kernel', tailmon:'Kernel',
+        acceptRoutes:false, tailmonAccept:false, tailmonSubnets:[lanCIDR,other], configKey:key, different:true});
+    const note = fields['ts-tailmon'], apply = fields['ts-apply'];
+    await ctx.refreshTailscaleStatus();
+    const warning = `TAILMON has different saved advertisements (${lanCIDR}, ${other}). `;
+    assert.equal(note.textContent, warning + 'Apply will clear all saved subnet advertisements in TAILMON.');
+    box().checked = true; box().onchange();
+    // The second saved subnet would still be lost.
+    assert.equal(note.textContent, warning + 'Apply will save the subnets selected here in TAILMON.');
+    data.tailmonSubnets = [lanCIDR];
+    await ctx.refreshTailscaleStatus();
+    assert(box().checked && !apply.disabled && !note.textContent);
+    box().checked = false; box().onchange();
+    assert.equal(note.textContent, `TAILMON has different saved advertisements (${lanCIDR}). Apply will clear all saved subnet advertisements in TAILMON.`);
+    assert(!apply.disabled);
+    data.tailmonSubnets = [];
+    data.different = false;
+    await ctx.refreshTailscaleStatus();
+    assert(apply.disabled && !note.textContent);
+    // An explicit change alone needs no TAILMON warning in either row.
+    const accept = fields['ts-accept'];
+    accept.checked = true; accept.onchange();
+    assert(!apply.disabled && !note.textContent);
+    assert.equal(fields['ts-tailmon-accept'].textContent, '');
+    accept.checked = false; accept.onchange();
+    assert(apply.disabled && !note.textContent && !fields['ts-tailmon-accept'].textContent);
+    box().checked = true; box().onchange();
+    assert(!note.textContent && !apply.disabled);
+    box().checked = false; box().onchange();
+    assert(apply.disabled && !note.textContent);
+    // Untick one of two advertised subnets. An unrelated mismatch on the
+    // other subnet must still be visible, including after a refresh.
+    Object.assign(data, {routes:[lanCIDR,other], tailmonSubnets:[lanCIDR,other],
+        acceptRoutes:true, tailmonAccept:true, choices:[{kind:'LAN',cidr:lanCIDR,selected:true},
+            {kind:'',cidr:other,selected:true}]});
+    await ctx.refreshTailscaleStatus();
+    box(1).checked = false; box(1).onchange();
+    accept.checked = false; accept.onchange();
+    assert(!apply.disabled && !note.textContent && !fields['ts-tailmon-accept'].textContent);
+    data.tailmonSubnets = [other];
+    data.different = true;
+    await ctx.refreshTailscaleStatus();
+    assert(!box(1).checked && !accept.checked && !apply.disabled);
+    assert(note.textContent.includes(`(${other})`) && !fields['ts-tailmon-accept'].textContent);
+    box().checked = false; box().onchange();
+    assert(!apply.disabled && !note.textContent);
+    box().checked = true; box().onchange();
+    assert(note.textContent.includes(`(${other})`));
+}
+async function testTailmonRefresh() {
+    const {ctx, fields, data, box} = await reload(null);
+    Object.assign(data, {state:'Running', external:true, tailmon:'Kernel', configKey:key,
+        acceptRoutes:false, tailmonAccept:false, tailmonSubnets:[]});
+    await ctx.refreshTailscaleStatus();
+    const accept = fields['ts-accept'], sub = fields['ts-tailmon'], peer = fields['ts-tailmon-accept'];
+    ctx.URLSearchParams = URLSearchParams;
+    ctx.setTimeout = fn => fn();
+    ctx.fetch = async (path, options) => {
+        if (path !== '/applyapp.cgi') return {json:async () => ({...data})};
+        const action = options.body.get('rc_service');
+        assert.equal(action, 'start_tailscalestatus');
+        data.time++;
+        return {json:async () => ({run_service:action})};
+    };
+    box().checked = true; box().onchange();
+    accept.checked = true; accept.onchange();
+    await ctx.refreshNow();
+    assert(!sub.textContent && !peer.textContent); // Unchanged refresh keeps explicit edits quiet.
+    data.tailmonSubnets = [lanCIDR];
+    await ctx.refreshNow();
+    assert(!sub.textContent && !peer.textContent);
+    data.tailmonSubnets = [];
+    await ctx.refreshNow();
+    assert(box().checked && accept.checked && !fields['ts-apply'].disabled);
+    assert.match(sub.textContent, /different saved advertisements/);
+    assert(!peer.textContent); // The acceptance edit is still explicit.
+    await ctx.refreshNow();
+    assert(sub.textContent && !peer.textContent);
+    box().checked = false; box().onchange();
+    box().checked = true; box().onchange();
+    assert(!sub.textContent && !peer.textContent); // Fresh choice against the updated settings.
 }
 async function testSubnetChoices() {
     const {ctx, fields, data, box} = await reload(null);
@@ -711,6 +859,9 @@ async function testControls() {
     await testRouting();
     await testForwarding();
     await testExternal();
+    await testTailmonApply();
+    await testTailmonSelection();
+    await testTailmonRefresh();
     await testSubnetChoices();
     await testRouteWarning(true);
     await testRouteWarning(true,null);

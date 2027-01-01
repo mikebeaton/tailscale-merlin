@@ -41,7 +41,7 @@ prefs='{"routes":["0.0.0.0/0","10.0.0.0/8","::/0","fd12::/64"],"acceptRoutes":fa
 routes=$(echo "$prefs" | jq -c .routes)
 reset_test() {
     cp "$dir/original" "$tailmon_config"
-    config_key=$(route_key "$(tailmon_read "$tailmon_config")")
+    config_key=$(route_key "apply:$(tailmon_read "$tailmon_config"):$prefs")
     echo "$prefs" > "$dir/prefs"
     rm -f "$dir/mask"
     failure=
@@ -69,7 +69,7 @@ for problem in refused ignored race stale duplicate missing custom symlink injec
         stale) config_key=000000000000;;
         duplicate) echo keepalive=0 >> "$tailmon_config";;
         missing) grep -v '^accroutes=' "$dir/original" > "$tailmon_config";;
-        custom) sed 's/Userspace/Custom/' "$dir/original" > "$tailmon_config"; config_key=$(route_key "$(tailmon_read "$tailmon_config")");;
+        custom) sed 's/Userspace/Custom/' "$dir/original" > "$tailmon_config"; config_key=$(route_key "apply:$(tailmon_read "$tailmon_config"):$prefs");;
         symlink) rm "$tailmon_config"; ln -s "$dir/original" "$tailmon_config";;
         injection) printf 'unsafe="$(touch %s/ran)"\n' "$dir" >> "$tailmon_config";;
     esac

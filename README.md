@@ -40,7 +40,7 @@ If you already have Tailscale, start it before running the installer. If you pla
 
 The WebUI checks Tailscale when you open the page, then every minute while it’s visible and when you return to the tab. If you change settings elsewhere, click the WebUI’s refresh arrow to see them straight away.
 
-**TAILMON:** Clicking **Apply** in the WebUI also saves your route changes in TAILMON. Close TAILMON’s Configuration menu first, as an open menu may not reflect your changes and could overwrite them. In Custom mode, edit routes in TAILMON instead.
+**TAILMON:** **Apply** will also save the WebUI’s subnet and **Accept routes** settings in TAILMON. If they differ from TAILMON’s saved settings, you can click **Apply** without changing any checkboxes. Close TAILMON’s Configuration menu first, as an open menu may not reflect your changes and could overwrite them. In Custom mode, edit routes in TAILMON instead.
 
 ### Choosing between internal flash and USB
 

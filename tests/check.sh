@@ -536,6 +536,46 @@ routes="10.0.0.0/8,fd12::/64"
 accroutes=1
 sshenable=1
 CFG
+    # Apply with no edits copies both displayed route settings to TAILMON
+    # without a daemon PATCH, even with no local subnet choices.
+    (
+        echo '{"BackendState":"Running","TUN":true}' > "$T/health"
+        cp "$T/net" "$T/previous-net"
+        : > "$T/net"
+        : > "$T/calls"
+        route_file=$web/tailscale-merlin.asp
+        for mismatch in subnets accept both; do
+            cp "$T/original-tm" "$tailmon_config"
+            case $mismatch in
+                subnets) echo '{"AdvertiseRoutes":[],"RouteAll":true}' > "$T/prefs";;
+                accept) echo '{"AdvertiseRoutes":["fd12::/64","10.0.0.0/8"],"RouteAll":false}' > "$T/prefs";;
+                both) echo '{"AdvertiseRoutes":["192.0.2.0/24"],"RouteAll":false}' > "$T/prefs";;
+            esac
+            status
+            id=$(jq -er 'select(.different and .tailmonSubnets==["10.0.0.0/8","fd12::/64"] and .tailmonAccept) |
+                .configKey' "$route_file")
+            (route "r90_t${id}_k")
+            jq -e '.different==false and .tailmonSubnets==.routes and .tailmonAccept==.acceptRoutes and .routeWarning==null' "$route_file" >/dev/null
+            grep -Fxq 'exitnode=1' "$tailmon_config"
+            grep -Fxq 'sshenable=1' "$tailmon_config"
+            [ ! -s "$T/calls" ]
+        done
+        # A stale live profile or configuration must not overwrite either side.
+        cp "$T/original-tm" "$tailmon_config"
+        status
+        id=$(jq -er .configKey "$route_file")
+        echo '{"AdvertiseRoutes":[],"RouteAll":true}' > "$T/prefs"
+        if (route "r91_t${id}_k"); then exit 1; fi
+        jq -e '.routeWarning.failed' "$route_file" >/dev/null
+        cmp "$T/original-tm" "$tailmon_config"
+        id=$(jq -er .configKey "$route_file")
+        sed 's/^accroutes=1/accroutes=0/' "$T/original-tm" > "$tailmon_config"
+        if (route "r92_t${id}_k"); then exit 1; fi
+        grep -Fxq 'accroutes=0' "$tailmon_config"
+        [ ! -s "$T/calls" ]
+        mv "$T/previous-net" "$T/net"
+        rm "$T/health"
+    )
     reset_registration() {
         cp "$T/original-tm" "$tailmon_config"
         echo '{"AdvertiseRoutes":["192.168.4.0/23","0.0.0.0/0","::/0"],"RouteAll":true,"RunSSH":true}' > "$T/prefs"

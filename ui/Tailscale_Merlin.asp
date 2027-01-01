@@ -35,10 +35,11 @@
 #ts #ts-register, #ts #ts-pause, #ts #ts-unregister {margin-left:12px}
 #ts #ts-details {margin:6px 0 0; line-height:1.4; white-space:pre-line; overflow-wrap:anywhere}
 #ts #ts-pause-note:not(:empty), #ts #ts-join-note:not(:empty) {display:block; margin-top:5px}
+#ts-tailmon {overflow-wrap:anywhere}
 #ts-subnets label {display:block; line-height:1.8}
 #ts #ts-enable, #ts #ts-restart {margin-left:10px}
 #ts #ts-pause:disabled, #ts #ts-apply:disabled {opacity:.5; text-shadow:none; pointer-events:none}
-#ts #ts-route-note:not(:empty), #ts #ts-accept-note:not(:empty) {margin-top:5px; line-height:1.4}
+#ts #ts-route-note:not(:empty), #ts #ts-accept-note:not(:empty), #ts #ts-tailmon-accept:not(:empty) {margin-top:5px; line-height:1.4}
 #ts .credit {margin:16px 5px 0; text-align:right; font-size:12px; color:#bfcacc}
 #ts .credit a {color:inherit; text-decoration:underline}
 #ts .credit a:hover {color:white}
@@ -398,26 +399,35 @@ function configureSubnets(data) {
     const known = typeof data.acceptRoutes === 'boolean';
     const locked = data.tailmon === 'Unknown' || data.tailmon === 'Custom';
     tailmonLocked = locked;
+    const managed = running && known && !locked && data.configKey && Array.isArray(data.tailmonSubnets);
     const tm = document.getElementById('ts-tailmon');
+    const tmAccept = document.getElementById('ts-tailmon-accept');
     tm.className = 'warning';
+    tmAccept.textContent = '';
     if (data.tailmon === 'Unknown') tm.textContent = 'Cannot read TAILMON settings. Check its configuration before editing routes.';
     else if (data.tailmon === 'Custom') tm.textContent = 'Manage routes in TAILMON’s custom command line.';
-    else if (data.different) tm.textContent = 'TAILMON has different saved routes. Apply also saves the settings you change in TAILMON.';
-    else {
-        tm.className = '';
-        tm.textContent = data.tailmon ? 'Apply also saves route changes in TAILMON.' : '';
-    }
+    else tm.textContent = '';
     const choices = data.choices || [];
     const lans = choices.filter(c => c.kind === 'LAN' && !c.cidr.includes(':'));
     detectedLAN = lans.length === 1 ? lans[0].cidr : '';
     // Carry edits across a refresh by network and source, never by row number.
     const edited = box => !box.disabled && box.checked !== box.defaultChecked;
-    const pending = new Map(subnetBoxes.filter(edited).map(box => [box.value, box.checked]));
+    const pending = new Map(subnetBoxes.filter(edited).map(box => [box.value, box]));
+    // Retain an edit across refreshes, but not permission to overwrite a
+    // TAILMON setting that didn't differ when the user made that edit.
+    function watch(box, saved, previous) {
+        const changesSaved = () => managed && edited(box) && box.checked !== saved;
+        box.explicitChange = previous?.explicitChange && changesSaved();
+        box.onchange = () => {
+            box.explicitChange = changesSaved();
+            changed();
+        };
+    }
     const keepAccept = edited(accept);
     accept.disabled = locked || !running || !known;
     if (accept.disabled || !keepAccept) accept.checked = data.acceptRoutes === true;
     accept.defaultChecked = data.acceptRoutes === true;
-    accept.onchange = changed;
+    watch(accept, data.tailmonAccept, accept);
     const acceptNote = document.getElementById('ts-accept-note');
     acceptNote.className = '';
     acceptNote.textContent = !known && running ? 'Route preference unavailable.' : '';
@@ -438,8 +448,9 @@ function configureSubnets(data) {
         box.value = kind + ':' + cidr;
         box.disabled = locked || !running || !known || !data.choiceKey;
         box.defaultChecked = selected;
-        box.checked = !box.disabled && pending.has(box.value) ? pending.get(box.value) : selected;
-        box.onchange = changed;
+        const previous = pending.get(box.value);
+        box.checked = !box.disabled && previous ? previous.checked : selected;
+        watch(box, data.tailmonSubnets?.includes(cidr), previous);
         const name = kind === 'Static' ? 'static route' : kind;
         label.append(box, ' Advertise ' + (name ? name + ' ' : '') + cidr);
         if (!kind) {
@@ -455,6 +466,32 @@ function configureSubnets(data) {
     function changed() {
         result.textContent = '';
         apply.disabled = flag() === 'k' && !subnetBoxes.some(edited);
+        if (!managed) return;
+        // Apply the user's explicit edits to TAILMON's list first. Only
+        // warn if saving the whole selection would change something else.
+        const expected = new Set(data.tailmonSubnets);
+        const selected = [];
+        subnetBoxes.forEach((box, i) => {
+            const cidr = choices[i].cidr;
+            if (box.checked) selected.push(cidr);
+            if (!box.explicitChange) return;
+            if (box.checked) expected.add(cidr);
+            else expected.delete(cidr);
+        });
+        const subnetsDiffer = selected.length !== expected.size || selected.some(cidr => !expected.has(cidr));
+        const acceptDiffers = !accept.explicitChange && accept.checked !== data.tailmonAccept;
+        if (subnetsDiffer || acceptDiffers) apply.disabled = false;
+        tm.className = subnetsDiffer ? 'warning' : '';
+        if (subnetsDiffer) {
+            const saved = data.tailmonSubnets.join(', ') || 'none';
+            tm.textContent = 'TAILMON has different saved advertisements (' + saved + '). ' + (selected.length ?
+                'Apply will save the subnets selected here in TAILMON.' :
+                'Apply will clear all saved subnet advertisements in TAILMON.');
+        } else {
+            tm.textContent = '';
+        }
+        tmAccept.textContent = acceptDiffers ? 'TAILMON has Accept routes ' + (data.tailmonAccept ? 'enabled' : 'disabled') +
+            '. Apply will save the setting shown here in TAILMON.' : '';
     }
     changed();
     apply.onclick = () => {
@@ -472,6 +509,7 @@ function configureSubnets(data) {
             }
             return applyChange(event, result, 'Applying…', snapshot =>
                 snapshot.state === 'Running' && typeof snapshot.acceptRoutes === 'boolean' &&
+                (!data.configKey || (snapshot.configKey && snapshot.different === false)) &&
                 (!advertise || choices.every((c,i) => snapshot.routes.includes(c.cidr) === (bits[i] === '1'))) &&
                 (peer === 'k' || snapshot.acceptRoutes === (peer === '1')),
                 warning => confirmRouteChange(warning, submit), reviewed ? routeRecovery(ip) : null);
@@ -662,6 +700,8 @@ function refreshTailscaleStatus(snapshot) {
             get('accept').disabled = true;
             get('accept-note').textContent = '';
             get('apply').disabled = true;
+            get('tailmon').textContent = '';
+            get('tailmon-accept').textContent = '';
             setLogin(null);
             displayedAt = null;
             get('time').textContent = 'Status as of: n/a';
@@ -808,11 +848,12 @@ function refreshTailscaleStatus(snapshot) {
         <tr><th>Subnet routing</th><td>
             <div id="ts-subnets"></div>
             <div id="ts-route-note" role="status"></div>
-            <div id="ts-tailmon"></div>
+            <div id="ts-tailmon" role="status"></div>
         </td></tr>
         <tr><th>Remote subnets</th><td>
             <label><input type="checkbox" id="ts-accept" disabled> Accept routes advertised by other nodes</label>
             <div id="ts-accept-note" role="status"></div>
+            <div id="ts-tailmon-accept" class="warning" role="status"></div>
         </td></tr>
         <tr><th>Tailscale Version</th><td>
             <span id="ts-version">—</span>

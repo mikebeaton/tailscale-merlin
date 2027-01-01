@@ -115,6 +115,8 @@ external_status() {
         registration_review || return 1
         review=$(jq -cn --arg key "$key" --argjson routes "$tailmon_routes" '{routeKey:$key,tailmonRoutes:$routes}') || return 1
     fi
+    # Apply can copy unchanged live settings too. Bind it to both sources.
+    if [ -n "$config_key" ]; then config_key=$(route_key "apply:$saved:$prefs"); fi
     arch=
     if [ -z "${socket_unavailable:-}" ] && [ "$(uname -m)" = aarch64 ]; then
         case $(hexdump -s 4 -n 1 -e '1/1 "%u"' "/proc/$daemon/exe" 2>/dev/null) in
@@ -123,10 +125,13 @@ external_status() {
     fi
     jq -cn --arg label "$label" --arg mode "$mode" --arg bits "$arch" --argjson saved "$saved" \
         --arg key "$config_key" --argjson prefs "$prefs" --argjson review "$review" '
+        (($saved.mode=="Kernel" or $saved.mode=="Userspace") and ($prefs.acceptRoutes|type)=="boolean") as $known |
         {external:true, networking:$mode, bits:$bits, keepalive:$saved.keepalive, storage:$label,
          tailmon:$saved.mode, configKey:$key,
-         different:($saved!=null and $prefs.acceptRoutes!=null and ($saved.acceptRoutes!=$prefs.acceptRoutes or
+         different:($known and ($saved.acceptRoutes!=$prefs.acceptRoutes or
             $saved.routes!=($prefs.routes-["0.0.0.0/0","::/0"]))),
+         tailmonSubnets:(if $known then $saved.routes else null end),
+         tailmonAccept:(if $known then $saved.acceptRoutes else null end),
          lastChecked:null,lastUpdated:null,migrationTarget:"",storageWarning:null} + $review'
 }
 
@@ -137,12 +142,26 @@ tailmon_prepare() {
     tailmon_file || return 1
     cp -p "$tailmon_config" "$work/old" || return 1
     saved=$(tailmon_read "$work/old") || return 1
-    [ "$config_key" = "$(route_key "$saved")" ] || return 1
     printf '%s' "$saved" | jq -e '.mode!="Custom"' >/dev/null || return 1
+    if [ "$1" = register ]; then
+        [ "$config_key" = "$(route_key "$saved")" ] || return 1
+    else
+        [ "$config_key" = "$(route_key "apply:$saved:$prefs")" ] || return 1
+        # A mismatch is itself a pending change in TAILMON, not a reason
+        # to reapply unchanged preferences to the running daemon.
+        if [ "$accept" = k ]; then
+            accept=$(printf '%s' "$prefs" | jq -er '.acceptRoutes | select(type=="boolean") | if . then 1 else 0 end') || return 1
+        fi
+        # Even a local edit may already match TAILMON. Preserve the saved
+        # list verbatim (including its order) when the selection matches.
+        bits=$(printf '%s' "$mask" | jq -er --argjson saved "$saved" --argjson routes "$routes" '
+            if $saved.routes == (((.AdvertiseRoutes // $routes) - ["0.0.0.0/0","::/0"]) | sort)
+            then "" else "sync" end') || return 1
+    fi
     cp -p "$work/old" "$work/new" || return 1
     # Only numeric CIDRs from the validated daemon/router choices may be
-    # written into this shell file. Keep the list on Accept-only changes.
-    list=$(printf '%s' "$mask" | jq -er '(.AdvertiseRoutes // []) - ["0.0.0.0/0","::/0"] |
+    # written into this shell file. Preserve matching lists verbatim.
+    list=$(printf '%s' "$mask" | jq -er --argjson routes "$routes" '(.AdvertiseRoutes // $routes) - ["0.0.0.0/0","::/0"] |
         select(all(.[];test("^[0-9a-fA-F:.]+/[0-9]+\\z"))) | join(",")') || return 1
     awk -v ads="$bits" -v list="$list" -v accept="$accept" -v node="${node:-}" '
         ads=="register" && /^exitnode=/ {print "exitnode=" node; next}
@@ -175,7 +194,7 @@ external_routes() (
         work=$dir/.routes.$$
         (umask 077; mkdir "$work") || exit 1
         trap 'rm -f "$work/new" "$work/old"; rmdir "$work"' EXIT
-        tailmon_prepare || exit 1
+        tailmon_prepare "$1" || exit 1
     elif [ -n "$config_key" ]; then exit 1
     fi
     external_socket "$socket" || exit 1
@@ -184,7 +203,7 @@ external_routes() (
         api 'status?peers=false' | jq -e '.BackendState=="NeedsLogin"' >/dev/null || exit 1
     fi
     [ "$(route_prefs)" = "$prefs" ] || exit 1
-    if [ "$1" != register ] || [ "$routes" != "$2" ]; then
+    if [ "$mask" != '{}' ] && { [ "$1" != register ] || [ "$routes" != "$2" ]; }; then
         curl -qfs --max-time 5 --unix-socket "$socket" -X PATCH -H 'Content-Type: application/json' \
             -d "$mask" http://local-tailscaled.sock/localapi/v0/prefs >/dev/null || exit 1
     fi

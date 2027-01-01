@@ -482,11 +482,12 @@ route() {
             cidrs=$(printf '%s' "$selected" | jq -er 'map(.cidr) | join(",")') || exit 1
             set -- "--advertise-routes=$cidrs";;
         [01]) ;;
+        k) [ -n "$config_key" ] || exit 1;; # Save the displayed settings in TAILMON only.
         *) exit 1;;
     esac
     accepting=$accept
     if [ "$accept" = k ] && printf '%s' "$prefs" | jq -e '.acceptRoutes' >/dev/null; then accepting=1; fi
-    if [ "$live" = kernel ] && [ "$accepting" = 1 ]; then
+    if [ "$request" != k ] && [ "$live" = kernel ] && [ "$accepting" = 1 ]; then
         conflicts=$(route_conflicts "$choices" "$bits" "$accept") || exit 1
         if [ "$conflicts" != '[]' ]; then
             # Do not let an earlier confirmation cover a different change or peer.
