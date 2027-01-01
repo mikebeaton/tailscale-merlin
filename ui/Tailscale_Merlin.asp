@@ -413,8 +413,11 @@ function configureSubnets(data) {
     // Carry edits across a refresh by network and source, never by row number.
     const edited = box => !box.disabled && box.checked !== box.defaultChecked;
     const pending = new Map(subnetBoxes.filter(edited).map(box => [box.value, box]));
-    // Retain an edit across refreshes, but not permission to overwrite a
-    // TAILMON setting that didn't differ when the user made that edit.
+    // TAILMON change warnings follow two principles:
+    //
+    // 1. Warn about unintended side effects, not the user's explicit choices.
+    // 2. Preserve the user's choices across refreshes, but not implicit
+    //    consent to overwrite subsequently changed settings.
     function watch(box, saved, previous) {
         const changesSaved = () => managed && edited(box) && box.checked !== saved;
         box.explicitChange = previous?.explicitChange && changesSaved();
