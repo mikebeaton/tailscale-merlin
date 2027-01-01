@@ -3,6 +3,72 @@
 set -eu
 dir=$1/external-test
 mkdir "$dir"
+# Simulate socket presence with plain files and stub only the socket owner
+# and LocalAPI. Never inspect system processes or open a real socket.
+(
+    tmp=$dir
+    sed -e 's@/opt/var/run/tailscale/tailscaled.sock@$dir/first@g' \
+        -e 's@/var/run/tailscale/tailscaled.sock@$dir/second@g' \
+        -e 's@/opt/bin/tailscaled@$dir/binary@g' -e 's@/jffs/scripts/tailmon.sh@$dir/tailmon.sh@g' \
+        -e 's@/proc/\$daemon/status@$dir/status@g' -e 's@/dev/tty@$dir/answer@g' \
+        -e 's/\[ -S /[ -f /g' external.sh > "$dir/detect.sh"
+    . "$dir/detect.sh"
+    fail() { echo "$1"; exit 1; }
+    pidof() { [ -n "$pids" ] && echo "$pids"; }
+    owns_socket() { [ "$1" != "$unowned" ]; }
+    entware_binary() { return 1; }
+    curl() {
+        case "$5" in
+            "$dir/first") reply=$first;;
+            "$dir/second") reply=$second;;
+            *) exit 1;;
+        esac
+        case "$reply:$6" in
+            offline:*|prefs:*/prefs) return 1;;
+            bad:*|invalid:*/prefs) echo 'private-invalid-response';;
+            *:*/prefs) echo '{"RouteAll":false,"AdvertiseRoutes":[]}';;
+            *) echo '{"TUN":true,"Version":"1.106.6"}';;
+        esac
+    }
+    expect_failure() {
+        if result=$(detect_external 2>&1); then exit 1; fi
+        case $result in *private*) exit 1;; *"$1"*) :;; *) echo "Missing diagnostic: $1"; exit 1;; esac
+    }
+    pids= unowned= first=offline second=offline
+    touch "$dir/tailmon.sh" "$dir/binary"
+    chmod +x "$dir/binary"
+    expect_failure 'Detected a TAILMON installation'
+    rm "$dir/tailmon.sh"
+    expect_failure 'Detected an existing Tailscale installation'
+    rm "$dir/binary"
+    expect_failure 'disappeared during detection'
+    touch "$dir/first"
+    expect_failure 'Found a Tailscale socket'
+    pids='1 2'
+    expect_failure 'Multiple Tailscale daemons'
+    pids=1
+    expect_failure 'Could not verify which user'
+    echo 'Uid: 100 100 100 100' > "$dir/status"
+    expect_failure 'not as root'
+    echo 'Uid: 0 0 0 0' > "$dir/status"
+    rm "$dir/first"
+    expect_failure 'Supported socket locations'
+    touch "$dir/first"
+    unowned=$dir/first
+    expect_failure 'belongs to the running'
+    touch "$dir/second"
+    expect_failure 'Could not read Tailscale status'
+    second=prefs
+    expect_failure 'Could not read Tailscale preferences'
+    unowned=$dir/second first=bad
+    expect_failure 'Unexpected Tailscale LocalAPI status'
+    first=invalid unowned= second=offline
+    expect_failure 'Unexpected Tailscale LocalAPI preferences'
+    second=valid
+    echo y > "$dir/answer"
+    detect_external >/dev/null
+    [ "$(cat "$dir/external")" = "$dir/second" ]
+)
 . ./external.sh
 tailmon_config=$dir/tailmon.cfg
 socket=/opt/var/run/tailscale/tailscaled.sock

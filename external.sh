@@ -3,9 +3,14 @@
 external_socket() {
     case $1 in /var/run/tailscale/tailscaled.sock|/opt/var/run/tailscale/tailscaled.sock) ;; *) return 1;; esac
     [ -S "$1" ] && [ ! -L "$1" ] || return 1
+    external_daemon && owns_socket "$1"
+}
+external_daemon() {
     daemon=$(pidof tailscaled) || return 1
     case $daemon in ''|*[!0-9]*) return 1;; esac
-    grep -q '^Uid:[[:space:]]*0[[:space:]]*0[[:space:]]' "/proc/$daemon/status" || return 1
+    grep -q '^Uid:[[:space:]]*0[[:space:]]*0[[:space:]]' "/proc/$daemon/status" 2>/dev/null
+}
+owns_socket() {
     inode=$(awk -v path="$1" '$4=="00010000" && $6=="01" && $8==path {print $7}' /proc/net/unix) || return 1
     case $inode in ''|*[!0-9]*) return 1;; esac
     ls -l "/proc/$daemon/fd" 2>/dev/null | grep -Fq "socket:[$inode]" || return 1
@@ -26,17 +31,71 @@ select_external() {
     external_socket "$socket"
 }
 
+check_daemon_unchanged() {
+    [ "$(pidof tailscaled || :)" = "$daemon" ] || fail 'The running Tailscale service changed during detection. Please try again.'
+}
+
+# The installer saw evidence of Tailscale. Explain which check failed
+# without printing the daemon's responses or executing third-party code.
 detect_external() {
+    if ! external_daemon; then
+        case $daemon in
+            '')
+                if [ -f /jffs/scripts/tailmon.sh ]; then
+                    fail 'Detected a TAILMON installation, but Tailscale is not running.
+Please start Tailscale or uninstall TAILMON before running this installer.'
+                elif [ -x /opt/bin/tailscaled ]; then
+                    fail 'Detected an existing Tailscale installation which is not running.
+Please start Tailscale before running this installer.'
+                elif [ -S /var/run/tailscale/tailscaled.sock ] || [ -S /opt/var/run/tailscale/tailscaled.sock ]; then
+                    fail 'Found a Tailscale socket, but Tailscale is not running.
+Please check your Tailscale installation before running this installer.'
+                fi
+                fail 'The Tailscale service disappeared during detection. Please try again.';;
+            *' '*) fail 'Multiple Tailscale daemons are running.
+Please ensure only one is running before running this installer.';;
+            *)
+                if grep -q '^Uid:' "/proc/$daemon/status" 2>/dev/null; then
+                    fail 'Tailscale is running, but not as root.
+Only Tailscale daemons running as root are supported.'
+                fi
+                fail 'Could not verify which user is running tailscaled. Check its process status and try again.';;
+        esac
+    fi
+    problem='Tailscale is running, but its socket was not found.
+Supported socket locations:
+  /var/run/tailscale/tailscaled.sock
+  /opt/var/run/tailscale/tailscaled.sock'
+    # A verified listener gives a better diagnosis than an unrelated socket.
+    api_error= invalid=
     for socket in /opt/var/run/tailscale/tailscaled.sock /var/run/tailscale/tailscaled.sock; do
-        external_socket "$socket" || continue
-        response=$(curl -qfs --max-time 3 --unix-socket "$socket" \
-            'http://local-tailscaled.sock/localapi/v0/status?peers=false') || continue
-        summary=$(printf '%s' "$response" | jq -er '
+        [ -S "$socket" ] || continue
+        if [ -L "$socket" ] || ! owns_socket "$socket"; then
+            problem="Could not verify that $socket belongs to the running Tailscale daemon."
+            continue
+        fi
+        if ! response=$(curl -qfs --max-time 3 --unix-socket "$socket" \
+            'http://local-tailscaled.sock/localapi/v0/status?peers=false'); then
+            api_error="Could not read Tailscale status from the LocalAPI at $socket."
+            continue
+        fi
+        if ! summary=$(printf '%s' "$response" | jq -er '
             select((.TUN|type)=="boolean" and (.Version|test("^[0-9]+[.][0-9]+"))) |
             (.Version|split("-")[0]|select(test("^[0-9.]+$"))) +
-            (if .TUN then " (kernel mode)" else " (userspace mode)" end)') || continue
-        curl -qfs --max-time 3 --unix-socket "$socket" http://local-tailscaled.sock/localapi/v0/prefs |
-            jq -e 'has("AdvertiseRoutes") and (.RouteAll | type=="boolean")' >/dev/null || continue
+            (if .TUN then " (kernel mode)" else " (userspace mode)" end)' 2>/dev/null); then
+            invalid="Unexpected Tailscale LocalAPI status response at $socket."
+            continue
+        fi
+        if ! response=$(curl -qfs --max-time 3 --unix-socket "$socket" http://local-tailscaled.sock/localapi/v0/prefs); then
+            api_error="Could not read Tailscale preferences from the LocalAPI at $socket."
+            continue
+        fi
+        if ! printf '%s' "$response" | jq -e 'has("AdvertiseRoutes") and (.RouteAll | type=="boolean")' >/dev/null 2>&1; then
+            invalid="Unexpected Tailscale LocalAPI preferences response at $socket."
+            continue
+        fi
+        unset response
+        check_daemon_unchanged
         record=$socket
         if entware_binary; then record=entware; fi
         echo "Found Tailscale $summary."
@@ -47,7 +106,12 @@ detect_external() {
         printf '%s\n' "$record" > "$tmp/external"
         return 0
     done
-    fail 'Could not identify a single supported Tailscale service. Start it and try again.'
+    check_daemon_unchanged
+    if [ -n "$invalid" ]; then fail "$invalid
+Please check that you are using a supported version of Tailscale."; fi
+    if [ -n "$api_error" ]; then fail "$api_error
+Please check the Tailscale installation and try again."; fi
+    fail "$problem"
 }
 
 # TAILMON sources this file as shell code. Never source it here. Accept only

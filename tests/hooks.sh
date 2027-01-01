@@ -43,7 +43,7 @@ for cmd in sh uname hexdump nvram blkid pidof mount umount curl cru flock logger
 sed -e 's|^#!/bin/sh$|#!/bin/bash|' -e "s@/tmp/@$root/tmp/@g" \
     -e "s@/jffs/@$root/jffs/@g" -e "s@/var/run/@$root/var/run/@g" \
     -e "s@/www/@$root/www/@g" -e "s@/proc/@$root/proc/@g" -e "s@/dev/tty@$root/dev/tty@g" \
-    -e 's/\[ -S "\$1" \]/[ -f "$1" ]/' -e "s@/opt/bin/@$root/opt/bin/@g" \
+    -e 's/\[ -S /[ -f /g' -e "s@/opt/bin/@$root/opt/bin/@g" \
     -e "s@^export PATH=@export PATH=$root/bin:@" \
     -e '/^volumes() /c\
 volumes() { echo "/dev/sda1 $ROOT/tmp/mnt/USB ext4 rw"; }' \
