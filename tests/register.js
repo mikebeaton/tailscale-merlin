@@ -498,6 +498,16 @@ async function testExternal() {
     accept.checked = true; accept.onchange();
     await apply.onclick();
     assert(dialog.open && !actions.length);
+    ctx.cancelRouteChange(dialog);
+    assert(!dialog.open && !accept.checked && apply.disabled && !actions.length);
+    box().checked = true; box().onchange();
+    accept.checked = true; accept.onchange();
+    await apply.onclick();
+    ctx.cancelRouteChange(dialog);
+    assert(!accept.checked && box().checked && !apply.disabled);
+    box().checked = false; box().onchange();
+    accept.checked = true; accept.onchange();
+    await apply.onclick();
     await fields['ts-accept-anyway'].onclick();
     assert(!dialog.open && pause.disabled && !accept.disabled);
     assert.deepEqual(actions, ['start_tailscaleroutes_t' + key + '_1']);
@@ -589,9 +599,12 @@ async function testRouteWarning(withdraw,device = 'mac',failure = '') {
     assert.equal(fields['ts-known'].hidden,!device);
     assert.equal(fields['ts-conflicts'].textContent,withdraw ? 'Withdraw ' + lanCIDR + (device ? ' · also advertised by mac' : '') :
         'Accept ' + lanCIDR + ' · primary router: mac');
-    dialog.close();
+    ctx.cancelRouteChange(dialog);
     assert.equal(actions.length,1);
-    assert.equal(input.checked,!withdraw);
+    assert.equal(fields['ts-accept'].checked,withdraw);
+    assert.equal(apply.disabled,!withdraw);
+    assert(!input.checked);
+    if (!withdraw) { input.checked = true; input.onchange(); }
     await apply.onclick();
     await fields['ts-override'].onclick();
     assert(!dialog.open);

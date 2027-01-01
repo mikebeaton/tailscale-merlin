@@ -339,6 +339,14 @@ function routeRecovery(ip) {
     p.append('remove approval for conflicting routes on other devices in ', admin, '.');
     return p;
 }
+function cancelRouteChange(dialog) {
+    dialog.close();
+    const accept = document.getElementById('ts-accept');
+    if (accept.checked && !accept.defaultChecked) {
+        accept.checked = false;
+        accept.onchange();
+    }
+}
 function confirmRouteChange(warning, submit) {
     const dialog = document.getElementById('ts-route-dialog');
     const possible = warning.conflicts.some(c => !c.device);
@@ -715,7 +723,7 @@ function refreshTailscaleStatus(snapshot) {
     <h2 id="ts-userspace-title">Accept remote routes in userspace mode?</h2>
     <p>Tailscale will save this setting, but it won’t install these routes in the router’s routing table in userspace mode.</p>
     <div class="actions">
-        <button type="button" class="button_gen" autofocus onclick="document.getElementById('ts-userspace-dialog').close()">Cancel</button>
+        <button type="button" class="button_gen" autofocus onclick="cancelRouteChange(this.closest('dialog'))">Cancel</button>
         <button type="button" class="button_gen" id="ts-accept-anyway">Apply anyway</button>
     </div>
 </dialog>
@@ -726,7 +734,7 @@ function refreshTailscaleStatus(snapshot) {
     <p id="ts-known">With <b>Accept routes</b> enabled, this router may send local traffic through another Tailscale device, even if it’s offline.</p>
     <p>To avoid this, cancel and untick <b>Accept routes</b>.</p>
     <div class="actions">
-        <button type="button" class="button_gen" autofocus onclick="document.getElementById('ts-route-dialog').close()">Cancel</button>
+        <button type="button" class="button_gen" autofocus onclick="cancelRouteChange(this.closest('dialog'))">Cancel</button>
         <button type="button" class="button_gen" id="ts-override">Apply anyway</button>
     </div>
 </dialog>
