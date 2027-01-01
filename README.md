@@ -1,10 +1,10 @@
 # tailscale-merlin: Tailscale WebUI for Asuswrt-Merlin
 
-Keep your existing TAILMON, Entware or command-line setup and add just the WebUI. For a new standalone installation, run stock Tailscale from USB or **directly from internal flash (no USB required)**.
+Keep your existing TAILMON, Entware or command-line setup and add just the WebUI. Or install stock Tailscale from scratch, running it from USB or **directly from internal flash (no USB required)**.
 
 **All installations:**
 
-- **Native Merlin WebUI integration.** Register, unregister, pause and resume Tailscale, check connection status and health warnings, and manage subnet routing under **Advanced Settings → Tailscale**. Supports standard and ROG themes.
+- **Native Merlin WebUI integration.** Register, unregister, pause and resume Tailscale, check connection status and health warnings, and manage subnet routing under **Advanced Settings → Tailscale**. **Supports standard and ROG themes.**
 - **Automatic subnet discovery.** Choose which IPv4 and IPv6 LAN and WAN subnets and IPv4 static routes to advertise. Manage existing advertisements even after your network configuration changes.
 - **Automatic IPv4 forwarding** when you advertise an IPv4 subnet through the WebUI in Kernel mode.
 - **Routing safeguards.** In Kernel mode, the WebUI warns about routes that could block local access to your router and identifies active routing conflicts.
@@ -34,20 +34,20 @@ If you already have Tailscale, start it before running the installer. If you pla
    - **Existing Tailscale:** Type `y` to install just the WebUI. You keep your registration and settings. Your existing installation still handles startup, storage and updates.
    - **New standalone installation:** Choose **Internal flash** or **USB drive**. For USB, select a volume. You can [change storage](#change-storage) later without re-registering.
    - **Already using tailscale-merlin:** The installer updates the WebUI and keeps your installation type and storage choice.
-4. Refresh Merlin and open **Advanced Settings → Tailscale**. If the router isn’t registered, [sign in to Tailscale](#register-your-device-with-tailscale).
+4. Refresh Merlin and open **Advanced Settings → Tailscale**. If your router isn’t registered, [sign in to Tailscale](#register-your-device-with-tailscale).
 
-### Use the WebUI with an existing Tailscale installation
+### Using the WebUI with an existing Tailscale installation
 
-The WebUI checks Tailscale when you open the page, every minute while it’s visible and when you return to the tab. If you change settings elsewhere, click the refresh arrow to see them straight away.
+The WebUI checks Tailscale when you open the page, then every minute while it’s visible and when you return to the tab. If you change settings elsewhere, click the WebUI’s refresh arrow to see them straight away.
 
-**TAILMON:** Clicking **Apply** in the WebUI also saves your route changes in TAILMON. Close TAILMON’s settings menus first so an old menu can’t overwrite your changes. In Custom mode, edit routes in TAILMON instead.
+**TAILMON:** Clicking **Apply** in the WebUI also saves your route changes in TAILMON. Close TAILMON’s Configuration menu first, as an open menu may not reflect your changes and could overwrite them. In Custom mode, edit routes in TAILMON instead.
 
 ### Choosing between internal flash and USB
 
 - **Internal flash** shares `/jffs` with Merlin and other add-ons. Allow about **45 MiB free** for the 64-bit build or **42 MiB** for 32-bit, including room for updates. The installer estimates free space after installation and during updates. On an RT-AX86U with 45 MiB free of 47 MiB, expect about **12 MiB free after installation** and **7–8 MiB during updates** with the 64-bit build.
 - **USB** leaves more free space on the internal flash, but requires a **permanently connected** USB drive. Before running the installer, connect a trusted **ext4** volume with at least **256 MiB free**. The installer creates `.tailscale` without formatting the drive. Don’t share that directory or the volume root for writing: the programs run as root. By default, Merlin automatically shares ordinary top-level folders over SMB.
 
-If the installer offers both builds for internal flash, **64-bit** is recommended when it fits. **32-bit** uses less space, especially during updates. Updates, reinstalls and [storage changes](#change-storage) keep your choice. To switch builds, [uninstall](#uninstall) and install again. You’ll need to re-register.
+If the installer offers both builds for internal flash, **64-bit** is recommended when it fits. **32-bit** uses less space, especially during updates. Updates, reinstalls and [storage changes](#change-storage) keep this choice. To switch builds, [uninstall](#uninstall) and install again. You’ll need to re-register.
 
 ## Change storage
 
@@ -67,21 +67,23 @@ Tailscale restarts briefly. If it was online, it must come back online without n
 
 Refresh Merlin and open **Advanced Settings → Tailscale**. You can bookmark `/user/Tailscale_Merlin.asp` on your router. Click **Register** and sign in to Tailscale in the new tab. If the tab doesn’t open or you close it, click **Continue registration**. The WebUI keeps the link available for ten minutes, even if you refresh the page. After that, click **Register** again. Use a trusted connection to Merlin: the link authorises this router.
 
-The router now has its own Tailscale address. A new standalone installation doesn’t advertise any subnets by default.
+The router now has its own Tailscale address. A new standalone installation doesn’t advertise or accept any subnets by default.
 
 To disconnect temporarily, click **Pause**. If you use TAILMON, turn off **Keep Alive** there first. You’ll need another way to reach Merlin, such as your LAN, to click **Resume**. The router keeps its registration and settings, including its advertised routes. The standalone updater skips checks while paused.
 
-**Warning:** Other tailnet devices may still send traffic to the paused router for its approved subnets, even though it can’t deliver it.
+**Warning:** Other tailnet devices may still send packets for approved subnets to the paused router even though it can’t deliver them.
 
 To sign out without uninstalling, click **Unregister** in the Connection row and confirm. This expires the router’s key and removes its local Tailscale profile, including its advertised routes.
 
-Removing the router in **Tailscale Admin** leaves its local profile intact. If it has saved route advertisements, **Register** asks whether to keep them. **Keep advertising LAN** is ticked by default only when the sole saved route matches the detected LAN. For any other combination, **Keep advertised routes** is unticked.
+Removing the router in **Tailscale Admin** leaves its local profile intact. If Tailscale or TAILMON has saved route advertisements, **Register** asks whether to keep them. If their lists differ, the WebUI shows both. **Keep advertising LAN** is ticked by default only when the detected LAN is the sole advertisement and there’s no mismatch. Otherwise, **Keep advertised routes** is unticked.
 
-Kept routes will be advertised to **whichever tailnet you join**. They may already be approved, or be approved automatically. If you leave the box unticked, the router clears all advertisements from the local profile before sign-in, even if you cancel. This doesn’t clear routes saved separately in TAILMON.
+Routes kept in Tailscale will be advertised to **whichever tailnet you join**. They may already be approved, or be approved automatically. TAILMON may reapply its own saved routes on restart.
+
+Leave the box unticked to clear all subnet and exit-node advertisements from both Tailscale and TAILMON before sign-in, even if you then cancel. In TAILMON’s Custom mode, manage advertisements in TAILMON instead.
 
 ## Optional subnet routing
 
-In **Advanced Settings → Tailscale**, tick **Advertise LAN** to share your local network, then click **Apply**. In **Tailscale Admin**, find the router and approve the route under **Edit route settings** unless your tailnet approves it automatically. Test from your phone using mobile data and Tailscale.
+In **Advanced Settings → Tailscale**, tick **Advertise LAN** to share your local network, then click **Apply**. In **Tailscale Admin**, find the router and approve the route under **Edit route settings** unless your tailnet approves it automatically. **Never advertise the same LAN range on two devices in the same tailnet**, unless they are failover partners reaching the same set of devices.
 
 **Subnet routing** also lists connected WAN subnets and active IPv4 static routes configured in Merlin. Only advertise networks you intend to share. For example, if the ASUS sits behind another home router, its WAN subnet can include devices on that router’s LAN.
 
@@ -93,20 +95,20 @@ In **Access Point** and **Media Bridge** modes, the WebUI offers to turn off IPv
 
 **Userspace mode:** You can successfully advertise subnets without enabling IP forwarding. Ticking **Accept routes** saves your preference, but Tailscale can’t add remote routes to the router’s routing table in this mode.
 
-In Kernel mode, tick **Accept routes advertised by other nodes** and click **Apply** to use subnets shared by other Tailscale devices. If two routers advertise the same LAN for [failover](https://tailscale.com/docs/how-to/set-up-high-availability), leave route acceptance off on both so neither sends local traffic through the other.
+In Kernel mode, tick **Accept routes advertised by other nodes** and click **Apply** to use subnets shared by other Tailscale devices. (This setting is called "Enable Site-to-Site functionality" in TAILMON.) If two routers advertise the same LAN for [failover](https://tailscale.com/docs/how-to/set-up-high-availability), leave route acceptance off on both so neither sends local traffic through the other.
 
-**Avoid losing local access in Kernel mode.** The WebUI warns before you withdraw a directly connected subnet with **Accept routes** still ticked. Another device may advertise the same subnet without appearing in the router’s list of approved routes. Even if that device is offline, the router may send replies through it instead of your LAN. When you turn on **Accept routes**, it warns only if another device is already the primary router for a directly connected subnet. You can cancel or **Apply anyway**. If you lose local access, open Merlin via the router’s Tailscale IP. **Remote subnets** warns when Tailscale has a route matching a directly connected subnet. Untick **Accept routes** and click **Apply**, or remove approval for the other device’s route in **Tailscale Admin**.
+**Avoid losing local access in Kernel mode.** The WebUI warns before you withdraw a directly connected subnet with **Accept routes** still ticked. Another device may advertise the same subnet without appearing in the router’s list of approved routes. Even if that device is offline, the router may send replies through it instead of your LAN. When you turn on **Accept routes**, it warns only if another device is already the primary router for a directly connected subnet. You can cancel or **Apply anyway**. If you lose local access, open Merlin via the router’s Tailscale IP. **Remote subnets** also warns when Tailscale has a route matching a directly connected subnet. Untick **Accept routes** and click **Apply**, or remove approval for the other device’s route in **Tailscale Admin**.
 
 ## Status
 
 The WebUI shows when it last checked Tailscale. Click the refresh arrow for an immediate check. **Health warnings** shows **None** if there are no warnings or `—` if status is unavailable. Hover over a warning count or click it to read the messages.
 
-- **WebUI only:** **Tailscale Version** shows the installation and active networking mode. If TAILMON has a different mode saved, the page shows which mode **Restart (R)** in TAILMON will apply.
+- **WebUI only:** **Tailscale Version** shows the installation and active networking mode. If TAILMON has a different mode saved, the page shows which mode **Restart (R)** in TAILMON will switch to.
 - **Standalone:** **Tailscale Version** shows when Tailscale was last checked and updated. **Installation** shows the storage location and available space, and warns if space is low for updates.
 
 An amber warning beside the routes means forwarding is disabled for that protocol. If you’re advertising an IPv4 subnet in Kernel mode, click **Enable** to turn on IPv4 forwarding.
 
-If you enable IPv6 in Merlin while Tailscale is running, its IPv6 address may show **Assigned but not active**. Restart Tailscale to apply the change. On a standalone installation, click **Restart Tailscale** beside the address. This briefly interrupts Tailscale connections.
+If you enable IPv6 in Merlin while Tailscale is running, its IPv6 address may show **Assigned but not active**. Restart Tailscale to apply the change. On a standalone installation, you can click **Restart Tailscale** beside the address. This briefly interrupts Tailscale connections.
 
 ## Updates
 
