@@ -455,6 +455,7 @@ jq -e '.error == "confirm" and .request == "n3"' "$web/tailscale-register.asp" >
 [ ! -s "$T/calls" ]
 status
 id=$(jq -er '.routeKey | select(length==12)' "$web/tailscale-merlin.asp")
+if (setup "t3_$id"); then exit 1; fi
 if (setup k3_aaaaaaaaaaaa); then exit 1; fi
 if (setup c3_aaaaaaaaaaaa); then exit 1; fi
 [ ! -s "$T/calls" ]
@@ -517,14 +518,14 @@ rm "$T/no-login"
     has_tailmon() { $entware; }
     entware_binary() { :; }
     external_socket() { :; }
-    interactive_login() { echo login >> "$T/calls"; echo Running > "$T/state"; }
+    interactive_login() { echo login >> "$T/calls"; }
     curl() {
         while [ "$1" != -d ]; do shift; done
-        [ "$2" = '{"AdvertiseRoutesSet":true,"AdvertiseRoutes":[]}' ] || return 1
+        printf '%s' "$2" | jq -e 'keys==["AdvertiseRoutes","AdvertiseRoutesSet"] and .AdvertiseRoutesSet==true' >/dev/null || return 1
         echo patch >> "$T/calls"
         if [ -e "$T/refuse" ]; then return 1; fi
         if [ -e "$T/race" ]; then echo 'timerloop=45' >> "$tailmon_config"; fi
-        jq '.AdvertiseRoutes=[]' "$T/prefs" > "$T/new" && mv "$T/new" "$T/prefs"
+        jq --argjson mask "$2" '.AdvertiseRoutes=$mask.AdvertiseRoutes' "$T/prefs" > "$T/new" && mv "$T/new" "$T/prefs"
     }
     cat > "$T/original-tm" <<'CFG'
 keepalive=0
@@ -546,9 +547,68 @@ CFG
     reset_registration
     jq -e '.tailmonRoutes==["0.0.0.0/0","10.0.0.0/8","::/0","fd12::/64"]' "$web/tailscale-merlin.asp" >/dev/null
     cp "$T/prefs" "$T/before"
-    (setup "k10_$id")
+    # An RC2 Keep request must not be reinterpreted as an instruction to sync.
+    old=$(route_key "$(advertised_routes):$(route_key "$(tailmon_read "$tailmon_config")")")
+    if (setup "k10_$old"); then exit 1; fi
+    [ ! -s "$T/calls" ]
+    if (setup "k10_$id"); then exit 1; fi
+    (setup "l10_$id")
     cmp "$T/before" "$T/prefs"
+    sed 's|^routes=.*|routes="192.168.4.0/23"|' "$T/original-tm" | cmp - "$tailmon_config"
+    [ "$(cat "$T/calls")" = login ]
+    check_link() {
+        echo NeedsLogin > "$T/state"
+        status
+        jq -e --slurpfile link "$T/link" --arg request "$1" '
+            .routes==.tailmonRoutes and .routeKey==$link[0].routeKey and $link[0].request==$request' "$web/tailscale-merlin.asp" >/dev/null
+    }
+    check_link "l10_$id"
+    # Matching lists need neither a LocalAPI patch nor a configuration edit.
+    id=$(jq -er .routeKey "$web/tailscale-merlin.asp")
+    : > "$T/calls"
+    if (setup "t20_$id"); then exit 1; fi
+    (setup "k20_$id")
+    [ "$(cat "$T/calls")" = login ]
+    check_link "k20_$id"
+    # Adopt local subnets without an exit node, then the exit node alone.
+    for list in '["10.0.0.0/8"]' '["0.0.0.0/0","::/0"]'; do
+        reset_registration
+        echo "{\"AdvertiseRoutes\":$list}" > "$T/prefs"
+        status
+        id=$(jq -er .routeKey "$web/tailscale-merlin.asp")
+        (setup "l21_$id")
+        [ "$(cat "$T/calls")" = login ]
+        check_link "l21_$id"
+    done
+    # A TAILMON-only list requires explicit adoption. Copy neither Accept nor SSH.
+    reset_registration
+    echo '{"AdvertiseRoutes":[],"RouteAll":false,"RunSSH":false,"Hostname":"unchanged"}' > "$T/prefs"
+    if (setup "t22_$id"); then exit 1; fi
+    id=$(jq -er .routeKey "$web/tailscale-merlin.asp")
+    if (setup "l22_$id"); then exit 1; fi
+    [ ! -s "$T/calls" ]
+    (setup "t22_$id")
+    [ "$(cat "$T/calls")" = "$(printf 'patch\nlogin')" ]
+    jq -e '.=={AdvertiseRoutes:["0.0.0.0/0","10.0.0.0/8","::/0","fd12::/64"],RouteAll:false,RunSSH:false,Hostname:"unchanged"}' "$T/prefs" >/dev/null
     cmp "$T/original-tm" "$tailmon_config"
+    check_link "t22_$id"
+    # Replace, don't merge: TAILMON can also withdraw a local exit node.
+    reset_registration
+    sed 's/exitnode=1/exitnode=0/' "$T/original-tm" > "$tailmon_config"
+    if (setup "t23_$id"); then exit 1; fi
+    [ ! -s "$T/calls" ]
+    id=$(jq -er .routeKey "$web/tailscale-merlin.asp")
+    (setup "t23_$id")
+    jq -e '.AdvertiseRoutes==["10.0.0.0/8","fd12::/64"] and .RouteAll and .RunSSH' "$T/prefs" >/dev/null
+    check_link "t23_$id"
+    # A partial default is not equivalent to TAILMON's exit-node switch.
+    reset_registration
+    echo '{"AdvertiseRoutes":["::/0"]}' > "$T/prefs"
+    status
+    id=$(jq -er .routeKey "$web/tailscale-merlin.asp")
+    if (setup "l24_$id"); then exit 1; fi
+    cmp "$T/original-tm" "$tailmon_config"
+    [ ! -s "$T/calls" ]
     reset_registration
     sed 's/exitnode=1/exitnode=0/' "$T/original-tm" > "$tailmon_config"
     if (setup "c11_$id"); then exit 1; fi
@@ -571,11 +631,23 @@ CFG
     id=$(jq -er '.routeKey | select(length==12)' "$web/tailscale-merlin.asp")
     (setup "c15_$id")
     grep -Fxq timerloop=45 "$tailmon_config"
+    check_link "c15_$id"
     reset_registration
     (setup "c16_$id")
     sed 's/^exitnode=1/exitnode=0/;s/^advroutes=1/advroutes=0/;s/^routes=.*/routes=""/' "$T/original-tm" | cmp - "$tailmon_config"
     jq -e '.AdvertiseRoutes==[] and .RouteAll and .RunSSH' "$T/prefs" >/dev/null
     [ "$(cat "$T/calls")" = "$(printf 'patch\nlogin')" ]
+    check_link "c16_$id"
+    for change in 's/Kernel/Custom/' '/^exitnode=/d'; do
+        reset_registration
+        sed "$change" "$T/original-tm" > "$tailmon_config"
+        status
+        id=$(jq -er .routeKey "$web/tailscale-merlin.asp")
+        if (setup "t17_$id") || (setup "c17_$id"); then exit 1; fi
+        [ ! -s "$T/calls" ]
+        (setup "k17_$id")
+        [ "$(cat "$T/calls")" = login ]
+    done
 )
 MOCK
 bash "$t/test"

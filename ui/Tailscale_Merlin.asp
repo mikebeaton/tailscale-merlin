@@ -58,9 +58,14 @@
 .ts-dialog p {margin:10px 0}
 #ts-conflicts {white-space:pre-line}
 #ts #ts-change-storage {border:0; background:none; color:inherit; font:inherit; cursor:pointer; text-decoration:underline; padding:0; margin-left:8px}
-#ts-saved, #ts-conflicts, #ts-migrate code {display:block; padding:8px 12px; overflow-wrap:anywhere}
-#ts-saved {white-space:pre-line}
-#ts-choice label {display:block; font-weight:bold; margin-top:16px; cursor:pointer}
+#ts-conflicts, #ts-migrate code {display:block; padding:8px 12px; overflow-wrap:anywhere}
+#ts-options {display:grid; gap:7px}
+#ts-options label {display:flex; align-items:flex-start; gap:9px; padding:9px 10px; cursor:pointer;
+    border:1px solid transparent; border-radius:3px; overflow-wrap:anywhere}
+#ts-options label:has(:checked) {border-color:currentColor}
+#ts-options input {margin:3px 0 0; flex:none}
+#ts-options strong {display:block}
+#ts-confirm:disabled {opacity:.5; cursor:default}
 .ts-dialog .actions {display:flex; justify-content:flex-end; gap:10px; flex-wrap:wrap; margin-top:18px}
 .ts-dialog button:focus-visible {outline:2px solid white}
 </style>
@@ -90,6 +95,7 @@ async function requestService(action, signal) {
 }
 let savedRoutes = [];
 let tailmonRoutes = null;
+let tailmonLocked = false;
 let detectedLAN = '';
 let subnetBoxes = [];
 let routeKey = '';
@@ -123,6 +129,10 @@ function setLogin(login) {
         note.textContent = 'Link expired. Click Register to try again.';
     }, deadline - Date.now());
 }
+function advertisementList(routes) {
+    if (!routes.includes('0.0.0.0/0') || !routes.includes('::/0')) return routes.join(' · ');
+    return routes.filter(r => r !== '0.0.0.0/0' && r !== '::/0').concat('Exit node').join(' · ');
+}
 function registerDevice() {
     if (document.getElementById('ts-register').disabled) return;
     if (validLogin(pendingLogin) && (pendingLogin.routeKey || '') === routeKey) {
@@ -132,46 +142,67 @@ function registerDevice() {
     setLogin(null);
     if (!savedRoutes.length && !tailmonRoutes?.length) return startRegistration('n', '');
     const dialog = document.getElementById('ts-choice');
-    const keep = document.getElementById('ts-keep');
+    const options = document.getElementById('ts-options');
+    const confirm = document.getElementById('ts-confirm');
     const reviewed = routeKey;
     const lan = detectedLAN;
     const different = tailmonRoutes && JSON.stringify(tailmonRoutes) !== JSON.stringify(savedRoutes);
-    const lanOnly = !different && !!lan && lan !== '0.0.0.0/0' && savedRoutes.length === 1 && savedRoutes[0] === lan;
-    document.getElementById('ts-list').hidden = lanOnly;
-    document.getElementById('ts-saved').textContent = different ?
-        'Tailscale: ' + (savedRoutes.join(', ') || 'None') + '\nTAILMON: ' + (tailmonRoutes.join(', ') || 'None') : savedRoutes.join(', ');
-    document.getElementById('ts-keep-info').textContent = different ?
-        'If ticked, each keeps its own settings. Tailscale advertises its routes when you sign in. TAILMON may apply its own on restart.' :
-        'If ticked, these routes will be advertised to whichever tailnet you join.';
-    document.getElementById('ts-clear-tailmon').hidden = !tailmonRoutes?.length;
-    document.getElementById('ts-keep-label').textContent = lanOnly ? 'Keep advertising LAN (' + lan + ')' : 'Keep advertised routes';
-    document.getElementById('ts-general').hidden = lanOnly;
-    const hint = document.getElementById('ts-lan-hint');
-    hint.hidden = !lanOnly;
-    keep.checked = lanOnly;
-    keep.onchange = () => {
-        hint.textContent = keep.checked
-            ? 'This LAN will be advertised to whichever tailnet you join.'
-            : 'The LAN advertisement will be cleared before sign-in, even if you subsequently cancel sign-in.';
-    };
-    keep.onchange();
-    document.getElementById('ts-confirm').onclick = () => {
-        dialog.close();
-        if (!reviewed || reviewed !== routeKey || lan !== detectedLAN) {
-            document.getElementById('ts-join-note').textContent = 'Saved routes have changed. Review them again.';
-            return;
+    const lanOnly = !different && !tailmonLocked && !!lan && lan !== '0.0.0.0/0' && savedRoutes.length === 1 && savedRoutes[0] === lan;
+    options.replaceChildren();
+    confirm.disabled = true;
+    function offer(choice, title, routes) {
+        const label = document.createElement('label');
+        const radio = document.createElement('input');
+        radio.type = 'radio';
+        radio.name = 'ts-advertisements';
+        radio.autocomplete = 'off';
+        const text = document.createElement('span');
+        const heading = document.createElement('strong');
+        heading.textContent = title;
+        text.append(heading);
+        if (routes.length) {
+            label.className = 'pop_div_bg';
+            text.append(advertisementList(routes));
         }
-        return startRegistration(keep.checked ? 'k' : 'c', reviewed);
-    };
+        label.append(radio, text);
+        options.append(label);
+        radio.onchange = () => {
+            confirm.disabled = false;
+            confirm.onclick = () => {
+                if (!radio.checked) return;
+                dialog.close();
+                if (!reviewed || reviewed !== routeKey || lan !== detectedLAN) {
+                    document.getElementById('ts-join-note').textContent = 'Saved routes have changed. Review them again.';
+                    return;
+                }
+                return startRegistration(choice, reviewed, routes);
+            };
+        };
+        if (choice === 'k' && lanOnly) {
+            radio.checked = true;
+            radio.onchange();
+        }
+    }
+    if (different) {
+        if (savedRoutes.length) offer('l', 'Use routes from local tailscale', savedRoutes);
+        if (tailmonRoutes.length) offer('t', 'Use routes from TAILMON', tailmonRoutes);
+    } else {
+        offer('k', tailmonRoutes ? 'Use matching routes' : 'Use saved routes', savedRoutes);
+    }
+    if (!tailmonLocked) offer('c', 'Clear all advertisements', []);
+    document.getElementById('ts-effect').textContent = tailmonLocked ?
+        'The WebUI can’t change TAILMON’s configuration. Review its settings in TAILMON before registering.' :
+        (tailmonRoutes ? 'Close TAILMON’s Configuration menu first. Register applies your choice to both local tailscale and TAILMON' :
+            'Register applies your choice to local tailscale') + ' before sign-in. Cancelling sign-in won’t undo it.';
     dialog.showModal();
 }
-async function startRegistration(choice, reviewed) {
+async function startRegistration(choice, reviewed, selected = []) {
     const button = document.getElementById('ts-register');
     const request = choice + Math.floor(Math.random() * 100000000) + (reviewed ? '_' + reviewed : '');
     const errors = {
         state: 'Could not confirm that registration is needed. Refresh Merlin and try again.',
         confirm: 'Saved routes have changed. Refresh Merlin and review them before registering.',
-        clear: 'Could not confirm that all advertisements were cleared. Refresh and check the saved routes before trying again.',
+        sync: 'Could not confirm the selected advertisements. Refresh and check the saved routes before trying again.',
         tailmon: 'Cannot safely clear advertisements in TAILMON. Check its configuration and operating mode before trying again.',
         prefs: 'Could not prepare Tailscale settings. Check the advertised routes and try again.',
         login: 'Tailscale could not start sign-in. Check the router’s Tailscale service and try again.',
@@ -204,22 +235,17 @@ async function startRegistration(choice, reviewed) {
         while (!signal.aborted) {
             await new Promise(resolve => setTimeout(resolve, 1000));
             const login = await readLogin(signal);
-            if (login && login.request === request && Object.hasOwn(errors, login.error)) {
+            if (!login || login.request !== request) continue;
+            if (Object.hasOwn(errors, login.error)) {
                 message = errors[login.error];
                 break;
             }
             if (!validLogin(login)) continue;
-            if ((login.routeKey || '') !== (choice === 'k' ? reviewed : '')) {
-                message = 'A different registration is in progress. Refresh Merlin to check it.';
-                break;
-            }
-            // The next status poll may not yet reflect the confirmed withdrawal.
-            if (choice === 'c') {
-                clearedIPv4 = savedRoutes.some(route => !route.includes(':'));
-                savedRoutes = [];
-                tailmonRoutes = null;
-                routeKey = '';
-            }
+            // The next status poll may not yet reflect the verified choice.
+            clearedIPv4 = savedRoutes.some(route => !route.includes(':')) && !selected.some(route => !route.includes(':'));
+            savedRoutes = selected;
+            if (tailmonRoutes) tailmonRoutes = selected;
+            routeKey = login.routeKey || '';
             setLogin(login);
             if (tab && !tab.closed) tab.location.replace(login.url);
             return;
@@ -371,6 +397,7 @@ function configureSubnets(data) {
     const running = data.state === 'Running';
     const known = typeof data.acceptRoutes === 'boolean';
     const locked = data.tailmon === 'Unknown' || data.tailmon === 'Custom';
+    tailmonLocked = locked;
     const tm = document.getElementById('ts-tailmon');
     tm.className = 'warning';
     if (data.tailmon === 'Unknown') tm.textContent = 'Cannot read TAILMON settings. Check its configuration before editing routes.';
@@ -602,7 +629,7 @@ function refreshTailscaleStatus(snapshot) {
                 get('apply-note').className = 'warning';
                 get('apply-note').textContent = data.forwardingError;
             }
-            if (clearedIPv4 && !data.routes.length && data.state !== 'Unavailable') {
+            if (clearedIPv4 && !data.routes.some(route => !route.includes(':')) && data.state !== 'Unavailable') {
                 clearedIPv4 = false;
                 offerRemoval(data);
             }
@@ -695,20 +722,12 @@ function refreshTailscaleStatus(snapshot) {
 </dialog>
 <dialog class="ts-dialog content_bg web_frame" id="ts-choice" aria-labelledby="ts-choice-title">
     <h2 id="ts-choice-title">Register this router with Tailscale?</h2>
-    <div id="ts-list">
-        <p>Saved route advertisements:</p>
-        <strong id="ts-saved" class="pop_div_bg"></strong>
-    </div>
-    <label><input id="ts-keep" type="checkbox" autocomplete="off" autofocus> <span id="ts-keep-label">Keep advertised routes</span></label>
-    <p id="ts-clear-tailmon" hidden>Leaving this unticked also clears the advertisements saved in TAILMON. Close TAILMON’s Configuration menu first.</p>
-    <p id="ts-lan-hint" aria-live="polite"></p>
-    <div id="ts-general">
-        <p id="ts-keep-info"></p>
-        <p>Otherwise, all saved routes will be cleared before sign-in, including manually configured routes and any exit-node advertisement. You’ll need to advertise them again, even if you subsequently cancel sign-in.</p>
-    </div>
+    <p id="ts-question">What should this router advertise on the tailnet you join?</p>
+    <div id="ts-options" role="radiogroup" aria-labelledby="ts-question"></div>
+    <p id="ts-effect"></p>
     <div class="actions">
         <button type="button" class="button_gen" onclick="document.getElementById('ts-choice').close()">Cancel</button>
-        <button type="button" class="button_gen" id="ts-confirm">Register</button>
+        <button type="button" class="button_gen" id="ts-confirm" disabled>Register</button>
     </div>
 </dialog>
 <dialog class="ts-dialog content_bg web_frame" id="ts-forward-dialog" aria-labelledby="ts-forward-title">

@@ -14,7 +14,11 @@ function mockDocument(fields) {
     const element = () => ({children:[], append(...items) { this.children.push(...items); }, replaceChildren(...items) { this.children = items; }});
     return {createElement:element, getElementById(id) { return fields[id] ??= element(); }};
 }
-async function test(routes, consent, error, blocked = false, subnet = '192.168.1.0/24', lanOnly = false, rog = false) {
+async function test(routes, consent, error, blocked = false, subnet = lanCIDR, lanOnly = false, rog = false, saved = null) {
+    const review = !!(routes.length || saved?.length);
+    const different = saved && JSON.stringify(saved) !== JSON.stringify(routes);
+    const selected = consent === 'keep' ? routes : consent === 'tailmon' ? saved : [];
+    const resultKey = !selected.length ? '' : different ? 'abcdef123456' : key;
     const fields = {modelName_top:{textContent:'RT-TEST'}, 'ts-wait':{content:{cloneNode: () => 'template'}}}, requests = [];
     const dialog = fields['ts-choice'] = {open:false, showModal() { this.open = true; }, close() { this.open = false; }};
     const popup = {'router-logo':{}, 'router-model':{}, 'sign-in-status':{}, 'close-tab':{hidden:true}};
@@ -44,34 +48,37 @@ async function test(routes, consent, error, blocked = false, subnet = '192.168.1
             if (++polls > 3) throw Error('Unexpected poll');
             if (error === 'stall' && polls === 2) { signal.aborted = true; throw Error('Timeout'); }
             const request = requests[0].slice('start_tailscalereg_'.length);
-            return {json: async () => polls === 1 ? {request:'old',error:'prefs'} :
-                error ? {request,error} : {url,routeKey:consent === 'keep' ? key : '',until:Date.now()/1000+600}};
+            return {json: async () => polls === 1 ? {request:'old',url,routeKey:key,until:Date.now()/1000+600} :
+                error ? {request,error} : {request,url,routeKey:resultKey,until:Date.now()/1000+600}};
         }
     };
-    vm.runInNewContext(script + ';savedRoutes = ' + JSON.stringify(routes) + ';routeKey = ' + JSON.stringify(routes.length ? key : ''), ctx);
+    vm.runInNewContext(script, ctx);
+    vm.runInContext(`savedRoutes=${JSON.stringify(routes)};tailmonRoutes=${JSON.stringify(saved)};routeKey='${review ? key : ''}'`, ctx);
     ctx.configureSubnets({...subnetData(routes,subnet), state:'NeedsLogin'});
     await ctx.registerDevice();
-    if (routes.length) {
+    if (review) {
         assert(dialog.open);
-        assert.equal(fields['ts-saved'].textContent, routes.join(', '));
-        assert.equal(fields['ts-keep'].checked, lanOnly);
-        assert.equal(fields['ts-list'].hidden, lanOnly);
-        assert.equal(fields['ts-general'].hidden, lanOnly);
-        assert.equal(fields['ts-lan-hint'].hidden, !lanOnly);
-        assert.equal(fields['ts-keep-label'].textContent, lanOnly ? 'Keep advertising LAN (' + subnet + ')' : 'Keep advertised routes');
-        if (lanOnly) assert.match(fields['ts-lan-hint'].textContent, /whichever tailnet/);
+        const options = fields['ts-options'].children;
+        const [first] = options[0].children;
+        assert.equal(first.type, 'radio');
+        assert.equal(!!first.checked, lanOnly);
+        assert.equal(fields['ts-confirm'].disabled, !lanOnly);
+        assert.equal(options.length, different && saved.length && routes.length ? 3 : 2);
+        assert.equal(options.at(-1).children[1].children[0].textContent, 'Clear all advertisements');
         assert.equal(opened.length, 0);
         assert.equal(requests.length, 0);
         if (!consent) {
-            fields['ts-keep'].checked = !lanOnly;
+            first.checked = !lanOnly;
             dialog.close();
             await ctx.registerDevice();
-            assert.equal(fields['ts-keep'].checked, lanOnly);
+            assert.equal(!!fields['ts-options'].children[0].children[0].checked, lanOnly);
+            assert.equal(fields['ts-confirm'].disabled, !lanOnly);
             return assert.equal(requests.length, 0);
         }
-        fields['ts-keep'].checked = consent === 'keep';
-        fields['ts-keep'].onchange();
-        if (lanOnly && consent === 'clear') assert.match(fields['ts-lan-hint'].textContent, /cleared before sign-in/);
+        const radio = options[consent === 'keep' ? 0 : consent === 'tailmon' ? options.length-2 : options.length-1].children[0];
+        radio.checked = true;
+        radio.onchange();
+        assert(!fields['ts-confirm'].disabled);
         if (consent === 'changed-lan') ctx.configureSubnets({...subnetData(routes,'10.0.0.0/8'), state:'NeedsLogin'});
         if (consent === 'stale') vm.runInContext('routeKey = "changed"', ctx);
         await fields['ts-confirm'].onclick();
@@ -79,8 +86,8 @@ async function test(routes, consent, error, blocked = false, subnet = '192.168.1
         if (consent === 'stale' || consent === 'changed-lan') return assert.equal(requests.length, 0);
     }
     assert.equal(requests.length, 1);
-    const action = consent === 'keep' ? 'k' : routes.length ? 'c' : 'n';
-    assert.match(requests[0], new RegExp('^start_tailscalereg_' + action + '[0-9]+' + (routes.length ? '_' + key : '') + '$'));
+    const action = consent === 'keep' ? (different ? 'l' : 'k') : consent === 'tailmon' ? 't' : review ? 'c' : 'n';
+    assert.match(requests[0], new RegExp('^start_tailscalereg_' + action + '[0-9]+' + (review ? '_' + key : '') + '$'));
     assert.equal(polls, 2);
     assert.equal(target, error || blocked ? undefined : url);
     assert.equal(closed, false);
@@ -98,6 +105,9 @@ async function test(routes, consent, error, blocked = false, subnet = '192.168.1
         popup['close-tab'].onclick();
         assert(closed);
     } else {
+        assert.equal(vm.runInContext('routeKey', ctx), resultKey);
+        assert.equal(vm.runInContext('JSON.stringify(savedRoutes)', ctx), JSON.stringify(selected));
+        if (saved) assert.equal(vm.runInContext('JSON.stringify(tailmonRoutes)', ctx), JSON.stringify(selected));
         assert.equal(fields['ts-register'].value, 'Continue registration');
         await ctx.registerDevice();
         await ctx.registerDevice();
@@ -135,24 +145,42 @@ async function reload(login, routes = []) {
     return {ctx, fields, calls, opened, expire, data, box:(i=0) => fields['ts-subnets'].children[i].children[0]};
 }
 async function testTailmonRegistration() {
-    for (const [local, saved, checked] of [
-        [[lanCIDR], [lanCIDR], true], [[], [lanCIDR], false], [[lanCIDR], ['0.0.0.0/0','::/0'], false]
+    const exit = ['0.0.0.0/0','::/0'];
+    for (const [local, saved, labels] of [
+        [[lanCIDR], [lanCIDR], ['Use matching routes']],
+        [[], [lanCIDR], ['Use routes from TAILMON']],
+        [[lanCIDR], [], ['Use routes from local tailscale']],
+        [[lanCIDR], exit, ['Use routes from local tailscale','Use routes from TAILMON']]
     ]) {
         const {ctx, fields, data, opened} = await reload(null, local);
         const dialog = fields['ts-choice'] = {showModal(){this.open=true;}, close(){this.open=false;}};
         Object.assign(data, {routeKey:key, tailmonRoutes:saved});
         await ctx.refreshTailscaleStatus();
         await ctx.registerDevice();
-        assert(dialog.open && !fields['ts-clear-tailmon'].hidden);
-        assert.equal(fields['ts-keep'].checked, checked);
-        if (!checked) assert.equal(fields['ts-saved'].textContent,
-            `Tailscale: ${local.join(', ') || 'None'}\nTAILMON: ${saved.join(', ')}`);
+        assert(dialog.open);
+        const options = fields['ts-options'].children;
+        assert.deepEqual(options.map(o => o.children[1].children[0].textContent), [...labels, 'Clear all advertisements']);
+        assert.match(fields['ts-effect'].textContent, /both local tailscale and TAILMON/);
+        assert.equal(ctx.advertisementList([...exit,lanCIDR]), lanCIDR + ' · Exit node');
+        assert.equal(ctx.advertisementList(['::/0']), '::/0');
+        if (saved === exit) assert.equal(options[1].children[1].children[1], 'Exit node');
+        const first = options[0].children[0];
+        const matching = JSON.stringify(local) === JSON.stringify(saved);
+        assert.equal(!!first.checked, matching);
+        first.checked = true;
+        first.onchange();
         // A TAILMON-only change while the dialog is open invalidates consent.
         await ctx.refreshTailscaleStatus({...data, routeKey:'changed'});
         await fields['ts-confirm'].onclick();
         assert(!dialog.open && !opened.length);
         assert.match(fields['ts-join-note'].textContent, /changed/);
+        for (const choice of ['keep','tailmon','clear']) {
+            if (choice === 'keep' && !local.length || choice === 'tailmon' && (!saved.length || matching)) continue;
+            await test(local, choice, null, false, lanCIDR, matching, false, saved);
+        }
     }
+    await test([], null, null, false, lanCIDR, false, false, []);
+    await test([], 'tailmon', 'sync', false, lanCIDR, false, false, exit);
 }
 async function testPageLoad() {
     const good = {time:Date.now()/1000, state:'Running', online:true, routes:[]};

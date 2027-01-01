@@ -282,7 +282,7 @@ case $hook in
             start:tailscalestatus)
                 nohup /jffs/addons/tailscale-merlin/ui.sh status </dev/null >/dev/null 2>&1 &
                 ;;
-            start:tailscalereg_[ckn]*)
+            start:tailscalereg_[cklnt]*)
                 nohup /jffs/addons/tailscale-merlin/ui.sh setup "${2#tailscalereg_}" </dev/null >/dev/null 2>&1 &
                 ;;
             start:tailscalepause|start:tailscaleresume|start:tailscalelogout|start:tailscalerestart)

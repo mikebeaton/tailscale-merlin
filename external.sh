@@ -89,8 +89,8 @@ tailmon_settings() {
     fi
 }
 
-# A registration decision covers both the current profile and the saved
-# advertisements. Keeping them never copies one set over the other.
+# Bind consent to both sources. Don't reuse an RC2 sign-in link for
+# lists that were kept separately rather than synchronised.
 registration_review() {
     tailmon_routes=null
     key=$(route_key "$routes")
@@ -100,7 +100,7 @@ registration_review() {
             (.routes + (if .exitNode then ["0.0.0.0/0","::/0"] else [] end) | unique)
         else null end') || return 1
     if [ "$routes" != '[]' ] || { [ "$tailmon_routes" != null ] && [ "$tailmon_routes" != '[]' ]; }; then
-        key=$(route_key "$routes:$config_key")
+        key=$(route_key "sync:$routes:$config_key")
     fi
 }
 
@@ -144,8 +144,8 @@ tailmon_prepare() {
     # written into this shell file. Keep the list on Accept-only changes.
     list=$(printf '%s' "$mask" | jq -er '(.AdvertiseRoutes // []) - ["0.0.0.0/0","::/0"] |
         select(all(.[];test("^[0-9a-fA-F:.]+/[0-9]+\\z"))) | join(",")') || return 1
-    awk -v ads="$bits" -v list="$list" -v accept="$accept" '
-        ads=="clear" && /^exitnode=/ {print "exitnode=0"; next}
+    awk -v ads="$bits" -v list="$list" -v accept="$accept" -v node="${node:-}" '
+        ads=="register" && /^exitnode=/ {print "exitnode=" node; next}
         ads!="" && /^advroutes=/ {print "advroutes=" (list!="" ? 1 : 0); next}
         ads!="" && /^routes=/ {print "routes=\"" list "\""; next}
         accept!="k" && /^accroutes=/ {print "accroutes=" accept; next}
@@ -153,12 +153,18 @@ tailmon_prepare() {
     tailmon_read "$work/new" >/dev/null && cmp -s "$work/old" "$tailmon_config"
 }
 
-# An ordinary subnet edit preserves both exit-node defaults. Only an explicit
-# registration clear withdraws all advertisements, including exit-node service.
+# An ordinary subnet edit preserves the exit-node setting. Registration
+# selects a complete list from one of the two reviewed sources, or neither.
 external_routes() (
-    if [ "$1" = clear ]; then
-        bits=clear accept=k
-        mask='{"AdvertiseRoutesSet":true,"AdvertiseRoutes":[]}'
+    if [ "$1" = register ]; then
+        bits=register accept=k
+        mask=$(jq -cn --argjson target "$2" '{AdvertiseRoutesSet:true,AdvertiseRoutes:$target}') || exit 1
+        # TAILMON has one switch for both defaults. Never turn a single
+        # default route into two or silently drop it when copying a list.
+        node=$(printf '%s' "$2" | jq -er '
+            [index("0.0.0.0/0")!=null, index("::/0")!=null] |
+            select(.[0]==.[1]) | if .[0] then 1 else 0 end') || exit 1
+        if [ "$2" = "$tailmon_routes" ]; then bits=; fi
     else
         mask=$(printf '%s' "$routes" | jq -c --arg accept "$accept" --argjson selected "$1" '
             (if $selected!=null then {AdvertiseRoutesSet:true,AdvertiseRoutes:
@@ -174,12 +180,14 @@ external_routes() (
     fi
     external_socket "$socket" || exit 1
     if $entware; then entware_binary || exit 1; fi
-    if [ "$1" = clear ]; then
+    if [ "$1" = register ]; then
         api 'status?peers=false' | jq -e '.BackendState=="NeedsLogin"' >/dev/null || exit 1
     fi
     [ "$(route_prefs)" = "$prefs" ] || exit 1
-    curl -qfs --max-time 5 --unix-socket "$socket" -X PATCH -H 'Content-Type: application/json' \
-        -d "$mask" http://local-tailscaled.sock/localapi/v0/prefs >/dev/null || exit 1
+    if [ "$1" != register ] || [ "$routes" != "$2" ]; then
+        curl -qfs --max-time 5 --unix-socket "$socket" -X PATCH -H 'Content-Type: application/json' \
+            -d "$mask" http://local-tailscaled.sock/localapi/v0/prefs >/dev/null || exit 1
+    fi
     route_prefs | jq -e --argjson mask "$mask" '
         (if $mask.RouteAllSet then .acceptRoutes==$mask.RouteAll else true end) and
         (if $mask.AdvertiseRoutesSet then .routes==($mask.AdvertiseRoutes|sort) else true end)' >/dev/null || exit 1

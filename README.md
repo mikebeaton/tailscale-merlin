@@ -75,11 +75,13 @@ To disconnect temporarily, click **Pause**. If you use TAILMON, turn off **Keep 
 
 To sign out without uninstalling, click **Unregister** in the Connection row and confirm. This expires the router’s key and removes its local Tailscale profile, including its advertised routes.
 
-Removing the router in **Tailscale Admin** leaves its local profile intact. If Tailscale or TAILMON has saved route advertisements, **Register** asks whether to keep them. If their lists differ, the WebUI shows both. **Keep advertising LAN** is ticked by default only when the detected LAN is the sole advertisement and there’s no mismatch. Otherwise, **Keep advertised routes** is unticked.
+Removing the router in **Tailscale Admin** leaves its local profile intact. TAILMON keeps its own saved advertisements even if you unregister through the WebUI.
 
-Routes kept in Tailscale will be advertised to **whichever tailnet you join**. They may already be approved, or be approved automatically. TAILMON may reapply its own saved routes on restart.
+If local tailscale or TAILMON has saved advertisements, **Register** asks what to advertise on the tailnet you join. Choose a saved list or **Clear all advertisements**. The WebUI preselects the detected LAN only if it’s the sole advertisement and the lists don’t differ. Routes may already be approved or be approved automatically.
 
-Leave the box unticked to clear all subnet and exit-node advertisements from both Tailscale and TAILMON before sign-in, even if you then cancel. In TAILMON’s Custom mode, manage advertisements in TAILMON instead.
+**Register** applies your choice of subnets and exit-node advertisement **before sign-in**. Cancelling sign-in won’t undo it.
+
+**With TAILMON**, close its Configuration menu first. If the saved lists differ, you can choose which one to use. The WebUI saves your choice in both local tailscale and TAILMON. In Custom mode, manage advertisements in TAILMON instead.
 
 ## Optional subnet routing
 

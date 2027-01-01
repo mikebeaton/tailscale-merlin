@@ -628,8 +628,8 @@ interactive_login() {
 # explicitly, even when tailscaled still has the removed node's key.
 setup() {
     request=$1
-    case $request in *[!0-9a-fkn_]*) exit 1;; esac
-    printf '%s\n' "$request" | grep -Eq '^(n[0-9]+|[ck][0-9]+_[0-9a-f]{12})$' || exit 1
+    case $request in *[!0-9a-fklnt_]*) exit 1;; esac
+    printf '%s\n' "$request" | grep -Eq '^(n[0-9]+|[cklt][0-9]+_[0-9a-f]{12})$' || exit 1
     link=$web/tailscale-register.asp
     run=/var/run/tailscale-merlin
     umask 077
@@ -640,6 +640,7 @@ setup() {
     api 'status?peers=false' | jq -e '.BackendState=="NeedsLogin"' >/dev/null || registration_error state
     prefs=$(route_prefs) || registration_error prefs
     routes=$(printf '%s' "$prefs" | jq -ce '.routes') || registration_error prefs
+    tailmon_routes=null
     if $external; then
         tailmon_settings
         registration_review || registration_error prefs
@@ -650,20 +651,52 @@ setup() {
         n*) [ -z "$key" ] || registration_error confirm;;
         *) [ -n "$key" ] && [ "${request#*_}" = "$key" ] || registration_error confirm;;
     esac
+    # The browser chooses a source, never a list of addresses. An empty
+    # source is not a substitute for an explicit Clear.
+    case $request in
+        n*) target='[]';;
+        # A cached RC2 page may still offer Keep. It must never overwrite TAILMON.
+        k*) [ "$routes" != '[]' ] || registration_error confirm
+            [ "$tailmon_routes" = null ] || [ "$tailmon_routes" = "$routes" ] || registration_error confirm
+            target=$routes;;
+        l*|t*)
+            [ "$tailmon_routes" != null ] && [ "$tailmon_routes" != "$routes" ] || registration_error confirm
+            case $request in l*) target=$routes;; t*) target=$tailmon_routes;; esac
+            [ "$target" != '[]' ] || registration_error confirm;;
+        c*) target='[]';;
+    esac
     if $external; then
-        # Never clear advertisements merely because the profile is empty.
-        case $request in c*)
-            if [ "$saved" != null ] && [ "$tailmon_routes" = null ]; then registration_error tailmon; fi
-            external_routes clear || registration_error clear;;
+        # Custom and unreadable configurations can only keep local routes.
+        if [ "$saved" != null ] && [ "$tailmon_routes" = null ] && [ "$target" != "$routes" ]; then
+            registration_error tailmon
+        fi
+        case $request in
+            l*|t*|c*) external_routes register "$target" || registration_error sync;;
         esac
     else
         set -- --accept-dns=false --auto-update=false
         case $request in k*) ;; *) set -- "$@" --advertise-routes= --advertise-exit-node=false;; esac
         /jffs/scripts/tailscale-merlin cli set "$@" >/dev/null 2>&1 || registration_error prefs
     fi
-    case $request in c*) routes='[]'; key=;; esac
-    [ "$(advertised_routes)" = "$routes" ] || registration_error prefs
-    case $request in c*) after_withdrawal;; esac
+    [ "$(advertised_routes)" = "$target" ] || registration_error prefs
+    previous=$routes
+    routes=$target
+    if $external; then
+        # Continue registration must match the resulting pair, not the old
+        # discrepancy. Stop if another writer changed the saved list.
+        expected=$tailmon_routes
+        if [ "$expected" != null ]; then expected=$target; fi
+        tailmon_settings
+        registration_review && [ "$tailmon_routes" = "$expected" ] || registration_error sync
+    else
+        key=$(route_key "$routes")
+    fi
+    # Adopting TAILMON's list can withdraw the last IPv4 route too.
+    case $request in
+        c*) after_withdrawal;;
+        t*) if printf '%s' "$previous" | jq -e 'any(.[]; contains(":") | not)' >/dev/null &&
+                   ! has_ipv4_subnet "$routes"; then after_withdrawal; fi;;
+    esac
     flock -u 8
     interactive_login || registration_error login
     status
@@ -677,9 +710,9 @@ setup() {
         case $state in
             Running|NeedsMachineAuth|Starting) break;;
             NeedsLogin)
-                if printf '%s' "$reply" | jq -ce --argjson deadline "$deadline" --arg routeKey "$key" '
+                if printf '%s' "$reply" | jq -ce --arg request "$request" --argjson deadline "$deadline" --arg routeKey "$key" '
                     .AuthURL // "" | select(test("^https://login[.]tailscale[.]com/a/[a-zA-Z0-9_-]+\\z")) |
-                    {url: ., until: $deadline, routeKey: $routeKey}' > "$run/login.new"; then
+                    {url: ., until: $deadline, request: $request, routeKey: $routeKey}' > "$run/login.new"; then
                     mv "$run/login.new" "$link"
                 else
                     rm -f "$link"
