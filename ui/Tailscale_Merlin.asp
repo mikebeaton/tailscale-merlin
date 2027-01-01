@@ -490,7 +490,7 @@ function configureSubnets(data) {
         if (data.unapproved) {
             note.className = 'warning';
             const what = data.unapproved.length === 1 && data.unapproved[0] === detectedLAN ? 'LAN' : data.unapproved.join(', ');
-            note.textContent = what + ' advertised but not yet allowed. Check route approval for this device in Tailscale Admin. Changes may take a few minutes to arrive.';
+            note.textContent = what + ' advertised but not yet allowed. Check route approval for this device in Tailscale Admin. Changes may take a few moments to arrive.';
         } else {
             note.textContent = 'Approval status unknown.';
         }
