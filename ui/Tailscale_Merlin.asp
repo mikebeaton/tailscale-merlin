@@ -59,6 +59,7 @@
 #ts-conflicts {white-space:pre-line}
 #ts #ts-change-storage {border:0; background:none; color:inherit; font:inherit; cursor:pointer; text-decoration:underline; padding:0; margin-left:8px}
 #ts-saved, #ts-conflicts, #ts-migrate code {display:block; padding:8px 12px; overflow-wrap:anywhere}
+#ts-saved {white-space:pre-line}
 #ts-choice label {display:block; font-weight:bold; margin-top:16px; cursor:pointer}
 .ts-dialog .actions {display:flex; justify-content:flex-end; gap:10px; flex-wrap:wrap; margin-top:18px}
 .ts-dialog button:focus-visible {outline:2px solid white}
@@ -88,6 +89,7 @@ async function requestService(action, signal) {
     if ((await response.json()).run_service !== action) throw Error('Event rejected');
 }
 let savedRoutes = [];
+let tailmonRoutes = null;
 let detectedLAN = '';
 let subnetBoxes = [];
 let routeKey = '';
@@ -115,7 +117,7 @@ function setLogin(login) {
     if (!login) return;
     const deadline = login.until * 1000;
     note.textContent = 'Complete sign-in by ' + new Date(deadline).toLocaleTimeString() + '.' +
-        (login.routeKey ? ' Saved routes will be advertised to the tailnet you join.' : '');
+        (login.routeKey && savedRoutes.length ? ' Saved routes will be advertised to the tailnet you join.' : '');
     expiryTimer = setTimeout(() => {
         setLogin(null);
         note.textContent = 'Link expired. Click Register to try again.';
@@ -128,14 +130,20 @@ function registerDevice() {
         return;
     }
     setLogin(null);
-    if (!savedRoutes.length) return startRegistration('n', '');
+    if (!savedRoutes.length && !tailmonRoutes?.length) return startRegistration('n', '');
     const dialog = document.getElementById('ts-choice');
     const keep = document.getElementById('ts-keep');
     const reviewed = routeKey;
     const lan = detectedLAN;
-    const lanOnly = !!lan && lan !== '0.0.0.0/0' && savedRoutes.length === 1 && savedRoutes[0] === lan;
+    const different = tailmonRoutes && JSON.stringify(tailmonRoutes) !== JSON.stringify(savedRoutes);
+    const lanOnly = !different && !!lan && lan !== '0.0.0.0/0' && savedRoutes.length === 1 && savedRoutes[0] === lan;
     document.getElementById('ts-list').hidden = lanOnly;
-    document.getElementById('ts-saved').textContent = savedRoutes.join(', ');
+    document.getElementById('ts-saved').textContent = different ?
+        'Tailscale: ' + (savedRoutes.join(', ') || 'None') + '\nTAILMON: ' + (tailmonRoutes.join(', ') || 'None') : savedRoutes.join(', ');
+    document.getElementById('ts-keep-info').textContent = different ?
+        'If ticked, each keeps its own settings. Tailscale advertises its routes when you sign in. TAILMON may apply its own on restart.' :
+        'If ticked, these routes will be advertised to whichever tailnet you join.';
+    document.getElementById('ts-clear-tailmon').hidden = !tailmonRoutes?.length;
     document.getElementById('ts-keep-label').textContent = lanOnly ? 'Keep advertising LAN (' + lan + ')' : 'Keep advertised routes';
     document.getElementById('ts-general').hidden = lanOnly;
     const hint = document.getElementById('ts-lan-hint');
@@ -163,6 +171,8 @@ async function startRegistration(choice, reviewed) {
     const errors = {
         state: 'Could not confirm that registration is needed. Refresh Merlin and try again.',
         confirm: 'Saved routes have changed. Refresh Merlin and review them before registering.',
+        clear: 'Could not confirm that all advertisements were cleared. Refresh and check the saved routes before trying again.',
+        tailmon: 'Cannot safely clear advertisements in TAILMON. Check its configuration and operating mode before trying again.',
         prefs: 'Could not prepare Tailscale settings. Check the advertised routes and try again.',
         login: 'Tailscale could not start sign-in. Check the router’s Tailscale service and try again.',
         timeout: 'Tailscale did not return a sign-in link. Check the internet connection and try again.'
@@ -207,6 +217,7 @@ async function startRegistration(choice, reviewed) {
             if (choice === 'c') {
                 clearedIPv4 = savedRoutes.some(route => !route.includes(':'));
                 savedRoutes = [];
+                tailmonRoutes = null;
                 routeKey = '';
             }
             setLogin(login);
@@ -519,6 +530,7 @@ function refreshTailscaleStatus(snapshot) {
             get('time').textContent = 'Status as of: ' + time.toLocaleTimeString();
             get('refresh-note').textContent = '';
             savedRoutes = data.routes;
+            tailmonRoutes = data.tailmonRoutes || null;
             routeKey = data.routeKey || '';
             configureSubnets(data);
             const running = data.state === 'Running';
@@ -680,9 +692,10 @@ function refreshTailscaleStatus(snapshot) {
         <strong id="ts-saved" class="pop_div_bg"></strong>
     </div>
     <label><input id="ts-keep" type="checkbox" autocomplete="off" autofocus> <span id="ts-keep-label">Keep advertised routes</span></label>
+    <p id="ts-clear-tailmon" hidden>Leaving this unticked also clears the advertisements saved in TAILMON. Close TAILMON’s Configuration menu first.</p>
     <p id="ts-lan-hint" aria-live="polite"></p>
     <div id="ts-general">
-        <p>If ticked, these routes will be advertised to whichever tailnet you join.</p>
+        <p id="ts-keep-info"></p>
         <p>Otherwise, all saved routes will be cleared before sign-in, including manually configured routes and any exit-node advertisement. You’ll need to advertise them again, even if you subsequently cancel sign-in.</p>
     </div>
     <div class="actions">

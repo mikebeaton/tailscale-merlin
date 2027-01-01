@@ -134,6 +134,26 @@ async function reload(login, routes = []) {
     assert.equal(opened.length, 0);
     return {ctx, fields, calls, opened, expire, data, box:(i=0) => fields['ts-subnets'].children[i].children[0]};
 }
+async function testTailmonRegistration() {
+    for (const [local, saved, checked] of [
+        [[lanCIDR], [lanCIDR], true], [[], [lanCIDR], false], [[lanCIDR], ['0.0.0.0/0','::/0'], false]
+    ]) {
+        const {ctx, fields, data, opened} = await reload(null, local);
+        const dialog = fields['ts-choice'] = {showModal(){this.open=true;}, close(){this.open=false;}};
+        Object.assign(data, {routeKey:key, tailmonRoutes:saved});
+        await ctx.refreshTailscaleStatus();
+        await ctx.registerDevice();
+        assert(dialog.open && !fields['ts-clear-tailmon'].hidden);
+        assert.equal(fields['ts-keep'].checked, checked);
+        if (!checked) assert.equal(fields['ts-saved'].textContent,
+            `Tailscale: ${local.join(', ') || 'None'}\nTAILMON: ${saved.join(', ')}`);
+        // A TAILMON-only change while the dialog is open invalidates consent.
+        await ctx.refreshTailscaleStatus({...data, routeKey:'changed'});
+        await fields['ts-confirm'].onclick();
+        assert(!dialog.open && !opened.length);
+        assert.match(fields['ts-join-note'].textContent, /changed/);
+    }
+}
 async function testPageLoad() {
     const good = {time:Date.now()/1000, state:'Running', online:true, routes:[]};
     const stale = {...good, time:good.time-300};
@@ -657,6 +677,7 @@ async function testControls() {
     await testRouteWarning(true,null,'timeout');
     await testRouteWarning(false,'mac','disconnect');
     await testPageLoad();
+    await testTailmonRegistration();
     await testVisiblePage();
     await testRefresh();
     const until = Date.now()/1000 + 45;

@@ -638,28 +638,30 @@ setup() {
     flock -x 8
     rm -f "$link"
     api 'status?peers=false' | jq -e '.BackendState=="NeedsLogin"' >/dev/null || registration_error state
-    routes=$(advertised_routes) || registration_error prefs
-    key=$(route_key "$routes")
+    prefs=$(route_prefs) || registration_error prefs
+    routes=$(printf '%s' "$prefs" | jq -ce '.routes') || registration_error prefs
+    if $external; then
+        tailmon_settings
+        registration_review || registration_error prefs
+    else
+        key=$(route_key "$routes")
+    fi
     case $request in
-        n*) [ "$routes" = '[]' ] || registration_error confirm;;
-        *) [ "${request#*_}" = "$key" ] || registration_error confirm;;
-    esac
-    set -- --accept-dns=false --auto-update=false
-    case $request in
-        k*) ;; # Keep all advertisements and leave forwarding alone.
-        *)  set -- "$@" --advertise-routes= --advertise-exit-node=false
-            routes='[]'
-            key=;;
+        n*) [ -z "$key" ] || registration_error confirm;;
+        *) [ -n "$key" ] && [ "${request#*_}" = "$key" ] || registration_error confirm;;
     esac
     if $external; then
-        # No automatic DNS, update or forwarding policy for somebody else's daemon.
+        # Never clear advertisements merely because the profile is empty.
         case $request in c*)
-            curl -qfs --max-time 5 --unix-socket "$socket" -X PATCH -H 'Content-Type: application/json' \
-                -d '{"AdvertiseRoutesSet":true,"AdvertiseRoutes":[]}' http://local-tailscaled.sock/localapi/v0/prefs >/dev/null || registration_error prefs;;
+            if [ "$saved" != null ] && [ "$tailmon_routes" = null ]; then registration_error tailmon; fi
+            external_routes clear || registration_error clear;;
         esac
     else
+        set -- --accept-dns=false --auto-update=false
+        case $request in k*) ;; *) set -- "$@" --advertise-routes= --advertise-exit-node=false;; esac
         /jffs/scripts/tailscale-merlin cli set "$@" >/dev/null 2>&1 || registration_error prefs
     fi
+    case $request in c*) routes='[]'; key=;; esac
     [ "$(advertised_routes)" = "$routes" ] || registration_error prefs
     case $request in c*) after_withdrawal;; esac
     flock -u 8

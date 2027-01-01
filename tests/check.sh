@@ -508,6 +508,75 @@ rm "$T/no-login"
 (setup n8)
 [ ! -e "$web/tailscale-register.asp" ]
 [ "$(cat "$T/ip_forward")" = 1 ]
+# Registration reviews both sources. Use the real external writer, replacing
+# only the daemon, interactive sign-in and filesystem discovery.
+(
+    . ./external.sh
+    external=true entware=true dir=$T socket=test socket_unavailable=1
+    tailmon_config=$T/tailmon.cfg
+    has_tailmon() { $entware; }
+    entware_binary() { :; }
+    external_socket() { :; }
+    interactive_login() { echo login >> "$T/calls"; echo Running > "$T/state"; }
+    curl() {
+        while [ "$1" != -d ]; do shift; done
+        [ "$2" = '{"AdvertiseRoutesSet":true,"AdvertiseRoutes":[]}' ] || return 1
+        echo patch >> "$T/calls"
+        if [ -e "$T/refuse" ]; then return 1; fi
+        if [ -e "$T/race" ]; then echo 'timerloop=45' >> "$tailmon_config"; fi
+        jq '.AdvertiseRoutes=[]' "$T/prefs" > "$T/new" && mv "$T/new" "$T/prefs"
+    }
+    cat > "$T/original-tm" <<'CFG'
+keepalive=0
+tsoperatingmode="Kernel"
+exitnode=1
+advroutes=1
+routes="10.0.0.0/8,fd12::/64"
+accroutes=1
+sshenable=1
+CFG
+    reset_registration() {
+        cp "$T/original-tm" "$tailmon_config"
+        echo '{"AdvertiseRoutes":["192.168.4.0/23","0.0.0.0/0","::/0"],"RouteAll":true,"RunSSH":true}' > "$T/prefs"
+        echo NeedsLogin > "$T/state"
+        : > "$T/calls"
+        status
+        id=$(jq -er '.routeKey | select(length==12)' "$web/tailscale-merlin.asp")
+    }
+    reset_registration
+    jq -e '.tailmonRoutes==["0.0.0.0/0","10.0.0.0/8","::/0","fd12::/64"]' "$web/tailscale-merlin.asp" >/dev/null
+    cp "$T/prefs" "$T/before"
+    (setup "k10_$id")
+    cmp "$T/before" "$T/prefs"
+    cmp "$T/original-tm" "$tailmon_config"
+    reset_registration
+    sed 's/exitnode=1/exitnode=0/' "$T/original-tm" > "$tailmon_config"
+    if (setup "c11_$id"); then exit 1; fi
+    [ ! -s "$T/calls" ]
+    reset_registration
+    touch "$T/refuse"
+    if (setup "c12_$id"); then exit 1; fi
+    rm "$T/refuse"
+    cmp "$T/original-tm" "$tailmon_config"
+    [ "$(cat "$T/calls")" = patch ]
+    reset_registration
+    touch "$T/race"
+    if (setup "c13_$id"); then exit 1; fi
+    rm "$T/race"
+    grep -Fxq timerloop=45 "$tailmon_config"
+    [ "$(cat "$T/calls")" = patch ]
+    # The daemon is already clear after the racing save. TAILMON still needs review.
+    if (setup n14); then exit 1; fi
+    jq -e '.routes==[] and (.tailmonRoutes|length)==4' "$web/tailscale-merlin.asp" >/dev/null
+    id=$(jq -er '.routeKey | select(length==12)' "$web/tailscale-merlin.asp")
+    (setup "c15_$id")
+    grep -Fxq timerloop=45 "$tailmon_config"
+    reset_registration
+    (setup "c16_$id")
+    sed 's/^exitnode=1/exitnode=0/;s/^advroutes=1/advroutes=0/;s/^routes=.*/routes=""/' "$T/original-tm" | cmp - "$tailmon_config"
+    jq -e '.AdvertiseRoutes==[] and .RouteAll and .RunSSH' "$T/prefs" >/dev/null
+    [ "$(cat "$T/calls")" = "$(printf 'patch\nlogin')" ]
+)
 MOCK
 bash "$t/test"
 

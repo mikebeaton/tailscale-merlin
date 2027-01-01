@@ -65,10 +65,10 @@ tailmon_read() {
         select(all(.[]; test("^[a-zA-Z_][a-zA-Z_0-9]*=([0-9]+|\"[^\"$`\\\\]*\")$"))) |
         map(index("=") as $i | {key:.[:$i],value:.[$i+1:]}) |
         select(length == (unique_by(.key)|length)) | from_entries |
-        select([.keepalive,.advroutes,.accroutes] | all(.=="0" or .=="1")) |
+        select([.keepalive,.advroutes,.accroutes,.exitnode] | all(.=="0" or .=="1")) |
         select(.tsoperatingmode=="\"Custom\"" or .tsoperatingmode=="\"Kernel\"" or .tsoperatingmode=="\"Userspace\"") |
         select(.routes | strings | test("^\"([a-fA-F0-9:.]+/[0-9]+(,[a-fA-F0-9:.]+/[0-9]+)*)?\"$")) |
-        {keepalive:(.keepalive=="1"),mode:(.tsoperatingmode|fromjson),acceptRoutes:(.accroutes=="1"),
+        {keepalive:(.keepalive=="1"),mode:(.tsoperatingmode|fromjson),exitNode:(.exitnode=="1"),acceptRoutes:(.accroutes=="1"),
          routes:(if .advroutes=="1" then .routes|fromjson|split(",")|sort else [] end)}' "$1" 2>/dev/null
 }
 keepalive() {
@@ -77,19 +77,43 @@ keepalive() {
     if tailmon_file && tailmon_read "$tailmon_config" | jq -e '.keepalive==false' >/dev/null; then return 1; fi
     return 0
 }
-external_status() {
-    mode=$(printf '%s' "$1" | jq -r 'if .TUN==true then "Kernel" elif .TUN==false then "Userspace" else "" end')
-    label='Existing installation'
+tailmon_settings() {
     saved=null
     config_key=
-    if $entware; then label=Entware; fi
     if has_tailmon; then
-        label='TAILMON'
         if tailmon_file && saved=$(tailmon_read "$tailmon_config"); then
             config_key=$(route_key "$saved")
         else
             saved='{"mode":"Unknown","keepalive":true}'
         fi
+    fi
+}
+
+# A registration decision covers both the current profile and the saved
+# advertisements. Keeping them never copies one set over the other.
+registration_review() {
+    tailmon_routes=null
+    key=$(route_key "$routes")
+    [ "$saved" != null ] || return 0
+    tailmon_routes=$(printf '%s' "$saved" | jq -c '
+        if .mode=="Kernel" or .mode=="Userspace" then
+            (.routes + (if .exitNode then ["0.0.0.0/0","::/0"] else [] end) | unique)
+        else null end') || return 1
+    if [ "$routes" != '[]' ] || { [ "$tailmon_routes" != null ] && [ "$tailmon_routes" != '[]' ]; }; then
+        key=$(route_key "$routes:$config_key")
+    fi
+}
+
+external_status() {
+    mode=$(printf '%s' "$1" | jq -r 'if .TUN==true then "Kernel" elif .TUN==false then "Userspace" else "" end')
+    label='Existing installation'
+    if $entware; then label=Entware; fi
+    tailmon_settings
+    if [ "$saved" != null ]; then label=TAILMON; fi
+    review='{}'
+    if [ "$saved" != null ] && printf '%s' "$1" | jq -e '.BackendState=="NeedsLogin"' >/dev/null; then
+        registration_review || return 1
+        review=$(jq -cn --arg key "$key" --argjson routes "$tailmon_routes" '{routeKey:$key,tailmonRoutes:$routes}') || return 1
     fi
     arch=
     if [ -z "${socket_unavailable:-}" ] && [ "$(uname -m)" = aarch64 ]; then
@@ -98,12 +122,12 @@ external_status() {
         esac
     fi
     jq -cn --arg label "$label" --arg mode "$mode" --arg bits "$arch" --argjson saved "$saved" \
-        --arg key "$config_key" --argjson prefs "$prefs" '
+        --arg key "$config_key" --argjson prefs "$prefs" --argjson review "$review" '
         {external:true, networking:$mode, bits:$bits, keepalive:$saved.keepalive, storage:$label,
          tailmon:$saved.mode, configKey:$key,
          different:($saved!=null and $prefs.acceptRoutes!=null and ($saved.acceptRoutes!=$prefs.acceptRoutes or
             $saved.routes!=($prefs.routes-["0.0.0.0/0","::/0"]))),
-         lastChecked:null,lastUpdated:null,migrationTarget:"",storageWarning:null}'
+         lastChecked:null,lastUpdated:null,migrationTarget:"",storageWarning:null} + $review'
 }
 
 # Prepare a replacement on the same filesystem, in a private directory.
@@ -121,6 +145,7 @@ tailmon_prepare() {
     list=$(printf '%s' "$mask" | jq -er '(.AdvertiseRoutes // []) - ["0.0.0.0/0","::/0"] |
         select(all(.[];test("^[0-9a-fA-F:.]+/[0-9]+\\z"))) | join(",")') || return 1
     awk -v ads="$bits" -v list="$list" -v accept="$accept" '
+        ads=="clear" && /^exitnode=/ {print "exitnode=0"; next}
         ads!="" && /^advroutes=/ {print "advroutes=" (list!="" ? 1 : 0); next}
         ads!="" && /^routes=/ {print "routes=\"" list "\""; next}
         accept!="k" && /^accroutes=/ {print "accroutes=" accept; next}
@@ -128,13 +153,18 @@ tailmon_prepare() {
     tailmon_read "$work/new" >/dev/null && cmp -s "$work/old" "$tailmon_config"
 }
 
-# Patch only the settings edited in Merlin. AdvertiseRoutes includes the two
-# default routes when the node offers exit-node service; preserve both.
+# An ordinary subnet edit preserves both exit-node defaults. Only an explicit
+# registration clear withdraws all advertisements, including exit-node service.
 external_routes() (
-    mask=$(printf '%s' "$routes" | jq -c --arg accept "$accept" --argjson selected "$1" '
-        (if $selected!=null then {AdvertiseRoutesSet:true,AdvertiseRoutes:
-            ([$selected[].cidr] + [.[] | select(.=="0.0.0.0/0" or .=="::/0")])} else {} end) +
-        (if $accept!="k" then {RouteAllSet:true,RouteAll:($accept=="1")} else {} end)') || exit 1
+    if [ "$1" = clear ]; then
+        bits=clear accept=k
+        mask='{"AdvertiseRoutesSet":true,"AdvertiseRoutes":[]}'
+    else
+        mask=$(printf '%s' "$routes" | jq -c --arg accept "$accept" --argjson selected "$1" '
+            (if $selected!=null then {AdvertiseRoutesSet:true,AdvertiseRoutes:
+                ([$selected[].cidr] + [.[] | select(.=="0.0.0.0/0" or .=="::/0")])} else {} end) +
+            (if $accept!="k" then {RouteAllSet:true,RouteAll:($accept=="1")} else {} end)') || exit 1
+    fi
     if has_tailmon; then
         work=$dir/.routes.$$
         (umask 077; mkdir "$work") || exit 1
@@ -144,6 +174,9 @@ external_routes() (
     fi
     external_socket "$socket" || exit 1
     if $entware; then entware_binary || exit 1; fi
+    if [ "$1" = clear ]; then
+        api 'status?peers=false' | jq -e '.BackendState=="NeedsLogin"' >/dev/null || exit 1
+    fi
     [ "$(route_prefs)" = "$prefs" ] || exit 1
     curl -qfs --max-time 5 --unix-socket "$socket" -X PATCH -H 'Content-Type: application/json' \
         -d "$mask" http://local-tailscaled.sock/localapi/v0/prefs >/dev/null || exit 1
